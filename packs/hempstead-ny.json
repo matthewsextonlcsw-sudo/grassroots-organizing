@@ -19,7 +19,7 @@
     { "id": "nassau-oem", "label": "Nassau County Emergency Management", "kind": "county_oem", "url": "https://www.nassaucountyny.gov/1619/Emergency-Management" }
   ],
   "pods": [
-    { "id": "pod-elmont", "name": "Elmont Youth Civic Lab Pod", "focus_area": "Youth Hearings & School Outreach", "lead": "Maya-11thGrade", "hosting_mode": "Self-Hosted Free", "status": "active", "member_count": 3, "members": ["Maya-11thGrade", "Devon-Elmont", "Newcomer-QR"] },
+    { "id": "pod-elmont", "name": "Elmont Youth Civic Lab Pod", "focus_area": "Youth Hearings & School Outreach", "lead": "Oak-214", "hosting_mode": "Self-Hosted Free", "status": "active", "member_count": 3, "members": ["Oak-214", "Cedar-518", "Birch-404"] },
     { "id": "pod-toh-board", "name": "Town Hall Testimony & Legal Watch", "focus_area": "Town Board Calendar & 90-Day Watch", "lead": "Dr. Tammie (Founder)", "hosting_mode": "Managed Pod ($19/mo)", "status": "active", "member_count": 2, "members": ["Dr. Tammie (Founder)", "Joan S. (Board)"] },
     { "id": "pod-roosevelt", "name": "Roosevelt & Uniondale Outreach Pod", "focus_area": "Bilingual Door Knock & Rides", "lead": "Joan S. (Board)", "hosting_mode": "Self-Hosted Free", "status": "railroad_ready", "member_count": 2, "members": ["Joan S. (Board)", "Carlos-Hempstead"] }
   ],
@@ -89,10 +89,10 @@
   "sample_people": [
     { "id": "hp1", "handle_or_name": "Dr. Tammie (Steward)", "contact_info": "fromprotesttopolicy@gmail.com", "trust_ring": 4, "vouched_by": "Founder", "stance": "with_us", "district": "District 2", "hours_logged": 42.0, "rest_mode": false },
     { "id": "hp2", "handle_or_name": "Joan S. (Mentor)", "contact_info": "mentor-desk@local.pod", "trust_ring": 3, "vouched_by": "Dr. Tammie", "stance": "with_us", "district": "District 2", "hours_logged": 18.0, "rest_mode": false },
-    { "id": "hp3", "handle_or_name": "Maya-11thGrade", "contact_info": "parent-consent-on-file", "trust_ring": 2, "vouched_by": "Dr. Tammie", "stance": "with_us", "district": "District 1", "hours_logged": 12.5, "rest_mode": false },
-    { "id": "hp4", "handle_or_name": "Devon-ElmontHS", "contact_info": "parent-consent-on-file", "trust_ring": 2, "vouched_by": "Joan S.", "stance": "on_the_fence", "district": "District 2", "hours_logged": 6.0, "rest_mode": false },
+    { "id": "hp3", "handle_or_name": "Oak-214", "contact_info": "", "trust_ring": 2, "vouched_by": "Dr. Tammie", "stance": "with_us", "district": "District 1", "hours_logged": 12.5, "rest_mode": false },
+    { "id": "hp4", "handle_or_name": "Cedar-518", "contact_info": "", "trust_ring": 2, "vouched_by": "Joan S.", "stance": "on_the_fence", "district": "District 2", "hours_logged": 6.0, "rest_mode": false },
     { "id": "hp5", "handle_or_name": "Ms. Alvarez (Elder)", "contact_info": "516-555-0188", "trust_ring": 2, "vouched_by": "Aubrey P.", "stance": "on_the_fence", "district": "District 1", "hours_logged": 8.0, "rest_mode": false },
-    { "id": "hp6", "handle_or_name": "Newcomer-QR-44", "contact_info": "none-required", "trust_ring": 1, "vouched_by": "Self-QR", "stance": "on_the_fence", "district": "District 4", "hours_logged": 0.0, "rest_mode": false }
+    { "id": "hp6", "handle_or_name": "Birch-404", "contact_info": "", "trust_ring": 1, "vouched_by": "Self-QR", "stance": "on_the_fence", "district": "District 4", "hours_logged": 0.0, "rest_mode": false }
   ],
   "sample_briefs": [
     {

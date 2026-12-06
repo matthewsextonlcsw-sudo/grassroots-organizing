@@ -559,7 +559,7 @@ async fn get_state(
     pack.pods.clear();
 
     let campaigns = state.db.list_campaigns().map_err(|e| AppError::Internal(e.to_string()))?;
-    let activity_notes = state
+    let mut activity_notes = state
         .db
         .list_active_notes()
         .map_err(|e| AppError::Internal(e.to_string()))?;
@@ -649,13 +649,28 @@ async fn get_state(
     if (pack.anonymous_mode || pack.youth_mode) && ring < 3 {
         for r in &mut walk_routes {
             for s in &mut r.stops {
+                s.label = format!("Stop #{}", s.order);
                 s.address = "[Redacted]".to_string();
+                s.lat = pack.map_center_lat;
+                s.lng = pack.map_center_lng;
                 s.notes = String::new();
             }
         }
         for sa in &mut staging_areas {
+            sa.name = "Local Staging Area (Ring 3+ for exact location)".to_string();
             sa.address = "[Redacted]".to_string();
+            sa.lat = pack.map_center_lat;
+            sa.lng = pack.map_center_lng;
             sa.captain = "Staging Captain".to_string();
+        }
+        for a in &mut pack.verified_allies {
+            a.location = String::new();
+        }
+        for n in &mut activity_notes {
+            if let Some(obj) = n.as_object_mut() {
+                obj.insert("lat".to_string(), serde_json::Value::Null);
+                obj.insert("lng".to_string(), serde_json::Value::Null);
+            }
         }
     }
 
@@ -1734,12 +1749,18 @@ async fn print_walk_map(
     if (pack.anonymous_mode || pack.youth_mode) && s.ring < TrustRing::Ring3Core {
         for r in &mut routes {
             for stop in &mut r.stops {
+                stop.label = format!("Stop #{}", stop.order);
                 stop.address = "[Redacted]".to_string();
+                stop.lat = pack.map_center_lat;
+                stop.lng = pack.map_center_lng;
                 stop.notes = String::new();
             }
         }
         for sa in &mut staging {
+            sa.name = "Local Staging Area (Ring 3+ for exact location)".to_string();
             sa.address = "[Redacted]".to_string();
+            sa.lat = pack.map_center_lat;
+            sa.lng = pack.map_center_lng;
             sa.captain = "Staging Captain".to_string();
         }
     }
@@ -2459,5 +2480,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(demo_off.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn youth_and_anon_ring2_redacts_coords_labels_allies_and_student_handles() {
+        let db = test_db();
+        let cookie = cookie_for(&db, TrustRing::Ring2Vouched);
+        let app = build_router(db);
+
+        let state_res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/state")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(state_res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(state_res.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+
+        assert!(!text.contains("Maya-11thGrade"));
+        assert!(!text.contains("Devon-ElmontHS"));
+        assert!(!text.contains("parent-consent-on-file"));
+        assert!(!text.contains("700 Hempstead Tpke"));
+        assert!(!text.contains("Elmont Memorial Library"));
+        assert!(!text.contains("40.7037"));
+        assert!(!text.contains("-73.7042"));
     }
 }

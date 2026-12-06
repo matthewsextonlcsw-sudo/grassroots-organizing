@@ -1,6 +1,6 @@
 use core_domain::{
     compass_bearing_label, estimate_walk_minutes, haversine_meters, CampaignSeed, LocalPack,
-    MobiusLoop, OrgMode, StagingArea, Stance, WalkRoute,
+    MobiusLoop, StagingArea, Stance, WalkRoute,
 };
 use qrcode::{render::svg, EcLevel, QrCode};
 
@@ -34,7 +34,7 @@ const PRINT_CSS: &str = r#"
 
 fn toolbar_html(title: &str) -> String {
     format!(
-        r#"<div class="toolbar"><span><strong>Grassroots Organizing</strong> &bull; {}</span><button class="print-btn" onclick="window.print()">Print / Save PDF</button></div>"#,
+        r#"<div class="toolbar"><span><strong>Grassroots Organizing</strong> &bull; {}</span><button class="print-btn" id="printSheetBtn" type="button">Print / Save PDF</button></div><script src="/print.js" defer></script>"#,
         esc(title)
     )
 }
@@ -364,16 +364,8 @@ pub struct ImpactMetrics {
     pub on_the_fence_count: usize,
 }
 
-/// 1-click Anonymized Impact Report (zero minor PII, honest tax-status handling).
+/// 1-click Anonymized Impact Report (zero minor PII, logged facts only).
 pub fn render_impact_report_html(pack: &LocalPack, metrics: &ImpactMetrics) -> String {
-    let tax_notice = if pack.org_mode == OrgMode::Charity501c3 && !pack.ein_verified {
-        r#"<div class="warn"><strong>Verification Note:</strong> 501(c)(3) status / EIN has not yet been marked verified in org settings. Do not print "tax-deductible" on donor materials until the IRS letter is on file.</div>"#
-    } else if pack.org_mode == OrgMode::Charity501c3 {
-        r#"<div class="box" style="margin-top:10px;"><strong>Compliance Mode:</strong> 501(c)(3) Nonpartisan Mode (EIN verification recorded by org steward) &mdash; candidate/party fields disabled.</div>"#
-    } else {
-        r#"<div class="warn"><strong>Tax Status Notice:</strong> This organization is not operating in 501(c)(3) charity mode. Contributions are not tax-deductible as charitable donations.</div>"#
-    };
-
     let civic_block = if pack.civic_credit_enabled {
         format!(
             r#"<div class="box"><strong>Civic Credit / Volunteer Hours Logged</strong>{:.1} logged hours across participants (anonymized)</div>"#,
@@ -402,7 +394,6 @@ pub fn render_impact_report_html(pack: &LocalPack, metrics: &ImpactMetrics) -> S
   {civic}
   <div class="box"><strong>Avg Civic Readiness &amp; Persuasion Queue</strong>{ready} &bull; {fence} On-the-Fence follow-ups active</div>
 </div>
-{tax}
 <h2>Local Targets &amp; Community Contacts</h2>
 <p style="font-size:13.5px;color:#57534e;">Last reviewed {vdate} by {vby}.</p>
 </body></html>"#,
@@ -417,7 +408,6 @@ pub fn render_impact_report_html(pack: &LocalPack, metrics: &ImpactMetrics) -> S
         civic = civic_block,
         ready = esc(&readiness_str),
         fence = metrics.on_the_fence_count,
-        tax = tax_notice,
         vdate = esc(&pack.last_verified_at),
         vby = esc(&pack.verified_by),
     )
@@ -426,7 +416,7 @@ pub fn render_impact_report_html(pack: &LocalPack, metrics: &ImpactMetrics) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_domain::{EvidenceStage, LoopRhythm, Stance, TargetKind, WalkStop};
+    use core_domain::{EvidenceStage, LoopRhythm, OrgMode, Stance, TargetKind, WalkStop};
 
     #[test]
     fn impact_report_never_claims_tax_deductible_when_ein_unverified() {
@@ -470,10 +460,11 @@ mod tests {
                 on_the_fence_count: 4,
             },
         );
-        assert!(html.contains("EIN has not yet been marked verified"));
         assert!(html.contains("no pulses logged yet"));
         assert!(!html.contains("4.2/5.0"));
-        assert!(!html.contains("Compliance Mode:"));
+        assert!(!html.contains("501(c)(3)"));
+        assert!(!html.contains("tax-deductible"));
+        assert!(!html.contains("onclick="));
     }
 
     #[test]

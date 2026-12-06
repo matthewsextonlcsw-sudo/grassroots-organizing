@@ -59,10 +59,21 @@ impl AppState {
         }
     }
 
-    fn check_rate_limit(&self, bucket: &str, max_per_min: u32) -> Result<(), AppError> {
-        let mut map = self.rate_limits.lock().unwrap_or_else(|p| p.into_inner());
+    fn check_rate_limit(&self, bucket: &str, client: &str, max_per_min: u32) -> Result<(), AppError> {
+        let Ok(mut map) = self.rate_limits.lock() else {
+            return Err(AppError::Internal("Rate limiter lock poisoned".into()));
+        };
         let now = Instant::now();
-        let entry = map.entry(bucket.to_string()).or_insert((0, now));
+        if map.len() >= 4096 {
+            map.retain(|_, (_, started)| now.duration_since(*started) < Duration::from_secs(60));
+            if map.len() >= 4096 {
+                return Err(AppError::TooManyRequests(
+                    "Rate limiter at capacity; please retry shortly",
+                ));
+            }
+        }
+        let key = format!("{bucket}|{client}");
+        let entry = map.entry(key).or_insert((0, now));
         if now.duration_since(entry.1) >= Duration::from_secs(60) {
             *entry = (1, now);
             return Ok(());
@@ -75,6 +86,25 @@ impl AppState {
         entry.0 += 1;
         Ok(())
     }
+}
+
+pub fn demo_mode_allowed(
+    requested: bool,
+    bind: &SocketAddr,
+    allowed_host_env: Option<&str>,
+) -> Result<bool, String> {
+    if !requested {
+        return Ok(false);
+    }
+    if !bind.ip().is_loopback() {
+        return Err("GRASSROOTS_DEMO_MODE refuses to start on a non-loopback address".into());
+    }
+    if allowed_host_env.is_some_and(|h| !h.trim().is_empty()) {
+        return Err(
+            "GRASSROOTS_DEMO_MODE cannot be combined with GRASSROOTS_ALLOWED_HOST".into(),
+        );
+    }
+    Ok(true)
 }
 
 #[derive(Debug)]
@@ -95,34 +125,60 @@ impl IntoResponse for AppError {
             AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m.to_string()),
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m.to_string()),
             AppError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m.to_string()),
-            AppError::Internal(_) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal server error".to_string(),
-            ),
+            AppError::Internal(detail) => {
+                eprintln!("[pod-server] internal error: {detail}");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal server error".to_string(),
+                )
+            }
         };
         (status, Json(serde_json::json!({ "error": msg }))).into_response()
     }
 }
 
 fn extract_cookie(parts: &Parts, name: &str) -> Option<String> {
-    let header_val = parts.headers.get(header::COOKIE)?.to_str().ok()?;
-    for pair in header_val.split(';') {
-        let (k, v) = pair.trim().split_once('=')?;
-        if k.trim() == name && !v.trim().is_empty() {
-            return Some(v.trim().to_string());
-        }
-    }
-    None
+    parts
+        .headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(k, v)| k.trim() == name && !v.trim().is_empty())
+        .map(|(_, v)| v.trim().to_string())
 }
 
 fn build_session_cookie(token: &str, clear: bool) -> String {
-    let secure = std::env::var("GRASSROOTS_COOKIE_SECURE").is_ok_and(|v| v == "1");
-    let sec_flag = if secure { "; Secure" } else { "" };
+    // Secure by default; plain HTTP form only when explicitly running local HTTP dev
+    let local_http = std::env::var("GRASSROOTS_LOCAL_HTTP").is_ok_and(|v| v == "1");
+    let sec_flag = if local_http { "" } else { "; Secure" };
     if clear {
         format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{sec_flag}")
     } else {
         format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200{sec_flag}")
     }
+}
+
+fn client_key_from_headers(headers: &axum::http::HeaderMap) -> String {
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return xff.to_string();
+    }
+    if let Some(xri) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return xri.to_string();
+    }
+    "local".to_string()
 }
 
 /// Optional authenticated session (None = unauthenticated Ring 1 visitor).
@@ -188,8 +244,29 @@ fn is_allowed_host(host: &str) -> bool {
     false
 }
 
+fn is_allowed_origin(origin: &str, req_host: Option<&str>) -> bool {
+    let o = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    let Some((scheme, host_port)) = o.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme, "http" | "https") {
+        return false;
+    }
+    if let Some(h) = req_host {
+        if !h.is_empty() {
+            return host_port.eq_ignore_ascii_case(h.trim());
+        }
+    }
+    matches!(host_port, "127.0.0.1:8790" | "localhost:8790" | "[::1]:8790")
+}
+
 async fn host_origin_guard(req: Request, next: Next) -> Response {
-    if let Some(host) = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()) {
+    let req_host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    if let Some(ref host) = req_host {
         if !is_allowed_host(host) {
             return (
                 StatusCode::MISDIRECTED_REQUEST,
@@ -204,11 +281,7 @@ async fn host_origin_guard(req: Request, next: Next) -> Response {
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
         {
-            let ok = origin
-                .split_once("://")
-                .map(|(_, h)| is_allowed_host(h))
-                .unwrap_or(false);
-            if !ok {
+            if !is_allowed_origin(origin, req_host.as_deref()) {
                 return (
                     StatusCode::FORBIDDEN,
                     Json(serde_json::json!({ "error": "Cross-site request blocked" })),
@@ -254,7 +327,9 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
     Router::new()
         .route("/", get(serve_index))
         .route("/checkin", get(serve_index))
+        .route("/join", get(serve_index))
         .route("/app.js", get(serve_app_js))
+        .route("/print.js", get(serve_print_js))
         .route("/manifest.json", get(serve_manifest))
         .route("/sw.js", get(serve_sw))
         .route("/health", get(health))
@@ -296,7 +371,8 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
         .route("/api/pulse", post(submit_pulse))
         .route("/api/testimony/log", post(log_testimony))
         .route("/api/export/request", post(request_export))
-        .route("/api/backup/split-key", post(split_key_backup))
+        .route("/api/backup/split-key", post(issue_my_share))
+        .route("/api/backup/my-share", post(issue_my_share))
         .route("/api/backup/recover-verify", post(verify_recovery_backup))
         .route("/api/ring3/briefs", get(get_ring3_briefs))
         .route("/print/action-sheet", get(print_action_sheet))
@@ -340,6 +416,13 @@ async fn serve_app_js() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], ui::APP_JS)
 }
 
+async fn serve_print_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        "document.addEventListener('DOMContentLoaded',function(){var b=document.getElementById('printSheetBtn');if(b)b.addEventListener('click',function(){window.print();});});",
+    )
+}
+
 async fn serve_manifest() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/json")], ui::MANIFEST_JSON)
 }
@@ -363,8 +446,11 @@ struct RedeemInviteReq {
 
 async fn redeem_invite(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<RedeemInviteReq>,
 ) -> Result<Response, AppError> {
+    let client = client_key_from_headers(&headers);
+    state.check_rate_limit("redeem_invite", &client, 15)?;
     validate_len("handle", &req.handle, 64)?;
     validate_len("district", &req.district, 64)?;
     let (session_token, ring) = state
@@ -428,6 +514,37 @@ async fn demo_switch_ring(
 
 // ---------- State (Strictly Server-Enforced Ring) ----------
 
+/// Minimal public pack payload for unauthenticated / Ring 1 visitors
+/// (zero pods, zero staging areas, zero walk routes, zero ally street addresses, zero verified_by).
+#[derive(Serialize)]
+struct PublicPack<'a> {
+    id: &'a str,
+    name: &'a str,
+    place: &'a str,
+    tagline: &'a str,
+    anonymous_mode: bool,
+    youth_mode: bool,
+    languages: &'a [String],
+    donate_url: &'a str,
+    map_center_lat: f64,
+    map_center_lng: f64,
+    map_zoom: u8,
+    districts: &'a [core_domain::DistrictZone],
+    targets: &'a [core_domain::LocalTarget],
+    public_safety_feeds: &'a [core_domain::PublicSafetyFeed],
+    verified_allies: Vec<serde_json::Value>,
+}
+
+fn public_note_line(category: &str) -> &'static str {
+    match category {
+        "traffic" => "Active local traffic / transit advisory (sign in to view details).",
+        "parking" => "Active parking / staging advisory (sign in to view details).",
+        "weather" => "Active weather / safety advisory (sign in to view details).",
+        "venue" => "Active venue / entrance update (sign in to view details).",
+        _ => "Active field update (sign in to view details).",
+    }
+}
+
 async fn get_state(
     State(state): State<AppState>,
     OptionalSession(sess): OptionalSession,
@@ -436,11 +553,10 @@ async fn get_state(
     let mut pack = state.db.active_pack().map_err(AppError::Internal)?;
     pack.sample_people.clear();
     pack.sample_briefs.clear();
-    if ring < 3 || pack.anonymous_mode {
-        for pod in &mut pack.pods {
-            pod.members.clear();
-        }
-    }
+    pack.sample_walk_routes.clear();
+    pack.staging_areas.clear();
+    pack.sample_campaigns.clear();
+    pack.pods.clear();
 
     let campaigns = state.db.list_campaigns().map_err(|e| AppError::Internal(e.to_string()))?;
     let activity_notes = state
@@ -448,15 +564,37 @@ async fn get_state(
         .list_active_notes()
         .map_err(|e| AppError::Internal(e.to_string()))?;
 
-    // Unauthenticated / Ring 1 receives minimal public info only — zero people, zero addresses, zero pulses, zero pods, zero vault.
+    // Unauthenticated / Ring 1 receives minimal PublicPack only — zero people, zero streets, zero free-text notes, zero pods, zero vault.
     if ring < 2 {
+        let public_pack = PublicPack {
+            id: &pack.id,
+            name: &pack.name,
+            place: &pack.place,
+            tagline: &pack.tagline,
+            anonymous_mode: pack.anonymous_mode,
+            youth_mode: pack.youth_mode,
+            languages: &pack.languages,
+            donate_url: &pack.donate_url,
+            map_center_lat: pack.map_center_lat,
+            map_center_lng: pack.map_center_lng,
+            map_zoom: pack.map_zoom,
+            districts: &pack.districts,
+            targets: &pack.targets,
+            public_safety_feeds: &pack.public_safety_feeds,
+            verified_allies: pack
+                .verified_allies
+                .iter()
+                .map(|a| serde_json::json!({ "name": a.name, "role": a.role, "location": "" }))
+                .collect(),
+        };
         let public_notes: Vec<serde_json::Value> = activity_notes
             .into_iter()
             .map(|n| {
+                let cat = n["category"].as_str().unwrap_or("general");
                 serde_json::json!({
                     "id": n["id"],
-                    "category": n["category"],
-                    "message": n["message"],
+                    "category": cat,
+                    "message": public_note_line(cat),
                     "author": "Field Alert",
                     "created_at": n["created_at"]
                 })
@@ -464,7 +602,7 @@ async fn get_state(
             .collect();
         return Ok(Json(serde_json::json!({
             "session": { "authenticated": sess.is_some(), "trust_ring": ring, "demo_mode": state.demo_mode },
-            "pack": pack,
+            "pack": public_pack,
             "campaigns": campaigns,
             "loops": [],
             "people": [],
@@ -508,14 +646,15 @@ async fn get_state(
         .db
         .list_staging_areas()
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    if pack.anonymous_mode && ring < 3 {
+    if (pack.anonymous_mode || pack.youth_mode) && ring < 3 {
         for r in &mut walk_routes {
             for s in &mut r.stops {
-                s.address = "[Redacted in Anonymous Mode]".to_string();
+                s.address = "[Redacted]".to_string();
                 s.notes = String::new();
             }
         }
         for sa in &mut staging_areas {
+            sa.address = "[Redacted]".to_string();
             sa.captain = "Staging Captain".to_string();
         }
     }
@@ -810,6 +949,8 @@ async fn create_campaign(
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     validate_c3_text_nonpartisan(pack.org_mode, &req.title)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    validate_c3_text_nonpartisan(pack.org_mode, &req.target_name)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
     validate_c3_text_nonpartisan(pack.org_mode, &req.goal_sentence)
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
     let camp = state
@@ -953,6 +1094,7 @@ async fn fetch_cached_national_rss(state: &AppState) -> Vec<NewsItem> {
             "curl"
         };
         let out = std::process::Command::new(curl_bin)
+            .env_remove("POD_MASTER_KEY_B64")
             .args([
                 "-q",
                 "-sf",
@@ -989,10 +1131,10 @@ async fn fetch_cached_national_rss(state: &AppState) -> Vec<NewsItem> {
 
 async fn news_radar(
     State(state): State<AppState>,
-    MinRing(_s): MinRing<2>,
+    MinRing(s): MinRing<2>,
     Query(q): Query<NewsRadarQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    state.check_rate_limit("news_radar", 30)?;
+    state.check_rate_limit("news_radar", &s.person_id, 30)?;
     let pack = state.db.active_pack().map_err(AppError::Internal)?;
     let scope_filter = q.scope.as_deref().unwrap_or("all");
     let topic_q = q.q.as_deref().unwrap_or("").trim().to_lowercase();
@@ -1070,9 +1212,11 @@ struct CheckinReq {
 
 async fn checkin(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<CheckinReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    state.check_rate_limit("checkin", 30)?;
+    let client = client_key_from_headers(&headers);
+    state.check_rate_limit("checkin", &client, 30)?;
     validate_len("handle", &req.handle, 64)?;
     validate_len("contact", &req.contact, 120)?;
     validate_len("district", &req.district, 64)?;
@@ -1375,7 +1519,7 @@ async fn ai_assist(
     MinRing(s): MinRing<2>,
     Json(req): Json<AiAssistReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    state.check_rate_limit("ai_assist", 30)?;
+    state.check_rate_limit("ai_assist", &s.person_id, 30)?;
     validate_len("prompt", &req.prompt, 2000)?;
 
     // Enforce minimum ring per task (cannot bypass by passing side: volunteer)
@@ -1488,17 +1632,20 @@ async fn request_export(
     ))
 }
 
-async fn split_key_backup(
+async fn issue_my_share(
     State(state): State<AppState>,
     MinRing(s): MinRing<4>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let shares = state
+    let (share_index, share) = state
         .db
-        .generate_split_key_shares(&s.person_id)
-        .map_err(AppError::Internal)?;
-    Ok(Json(
-        serde_json::json!({ "threshold": 2, "total": 3, "shares": shares }),
-    ))
+        .issue_my_share(&s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({
+        "threshold": 2,
+        "total": 3,
+        "share_index": share_index,
+        "share": share
+    })))
 }
 
 #[derive(Deserialize)]
@@ -1573,20 +1720,32 @@ async fn print_flyer(State(state): State<AppState>) -> Result<Html<String>, AppE
 
 async fn print_walk_map(
     State(state): State<AppState>,
-    MinRing(_s): MinRing<2>,
+    MinRing(s): MinRing<2>,
 ) -> Result<Html<String>, AppError> {
     let pack = state.db.active_pack().map_err(AppError::Internal)?;
-    let routes = state
+    let mut routes = state
         .db
         .list_walk_routes()
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    let route = routes
-        .first()
-        .ok_or(AppError::NotFound("No walk route configured yet"))?;
-    let staging = state
+    let mut staging = state
         .db
         .list_staging_areas()
         .map_err(|e| AppError::Internal(e.to_string()))?;
+    if (pack.anonymous_mode || pack.youth_mode) && s.ring < TrustRing::Ring3Core {
+        for r in &mut routes {
+            for stop in &mut r.stops {
+                stop.address = "[Redacted]".to_string();
+                stop.notes = String::new();
+            }
+        }
+        for sa in &mut staging {
+            sa.address = "[Redacted]".to_string();
+            sa.captain = "Staging Captain".to_string();
+        }
+    }
+    let route = routes
+        .first()
+        .ok_or(AppError::NotFound("No walk route configured yet"))?;
     Ok(Html(render_walk_map_sheet_html(&pack, route, &staging)))
 }
 
@@ -1630,17 +1789,54 @@ async fn print_impact_report(
 
 #[tokio::main]
 async fn main() {
-    let packs_dir = std::env::var("PACKS_DIR").unwrap_or_else(|_| "packs".to_string());
-    let packs = load_packs_from_dir(&packs_dir);
+    let args: Vec<String> = std::env::args().collect();
     let data_dir = PathBuf::from(std::env::var("DATA_DIR").unwrap_or_else(|_| "data".to_string()));
     let db_path = data_dir.join("grassroots.db");
     let key_path = data_dir.join("master.key");
 
-    let db = PodDb::open_file(&db_path, &key_path, packs).expect("open sqlite pod db");
-    let demo_mode = std::env::var("GRASSROOTS_DEMO_MODE").is_ok_and(|v| v == "1");
+    // Offline CLI recovery: `pod-server recover-key <share1> <share2>`
+    if args.get(1).map(String::as_str) == Some("recover-key") {
+        let shares: Vec<String> = args.iter().skip(2).cloned().collect();
+        match PodDb::recover_key_file(&db_path, &key_path, &shares) {
+            Ok(()) => {
+                println!("Master key recovered and written (mode 0600) to {}", key_path.display());
+                return;
+            }
+            Err(e) => {
+                eprintln!("Recovery failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let addr: SocketAddr = "127.0.0.1:8790".parse().expect("valid bind addr");
+    let requested_demo = std::env::var("GRASSROOTS_DEMO_MODE").is_ok_and(|v| v == "1");
+    let allowed_host_env = std::env::var("GRASSROOTS_ALLOWED_HOST").ok();
+    let demo_mode = match demo_mode_allowed(requested_demo, &addr, allowed_host_env.as_deref()) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("Startup blocked: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let packs_dir = std::env::var("PACKS_DIR").unwrap_or_else(|_| "packs".to_string());
+    let packs = load_packs_from_dir(&packs_dir);
+    let db = match PodDb::open_file(&db_path, &key_path, packs) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("Startup blocked: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    if !demo_mode {
+        if let Ok(Some(bootstrap_code)) = db.bootstrap_invite_if_needed() {
+            println!("First steward bootstrap invite (valid 10 min, single-use): {bootstrap_code}");
+        }
+    }
 
     let app = build_router_with_mode(db, demo_mode);
-    let addr: SocketAddr = "127.0.0.1:8790".parse().expect("valid bind addr");
     println!(
         "Grassroots Organizing pod-server listening on http://{addr} (demo_mode={demo_mode})"
     );
@@ -1700,6 +1896,10 @@ mod tests {
         assert!(!text.contains("Pod Leaders: please confirm"));
         assert!(!text.contains("Town Board Speaker Order"));
         assert!(!text.contains("pack_loaded"));
+        // Ring 1 PublicPack must not leak staging streets, walk notes, or free-text field note streets
+        assert!(!text.contains("700 Hempstead Tpke"));
+        assert!(!text.contains("evening youth coordinator"));
+        assert!(!text.contains("Meacham Ave"));
     }
 
     #[tokio::test]
@@ -1778,20 +1978,38 @@ mod tests {
                 .any(|p| p.contact_info.as_deref() == Some("fromprotesttopolicy@gmail.com")));
         }
 
-        // Second boot: reloads same keyfile and still decrypts cleanly
+        // Second boot: reloads same keyfile, issues 1 share each to 2 distinct stewards, and verifies them
+        let (s1, s2);
         {
             let db = PodDb::open_file(&db_path, &key_path, packs.clone()).unwrap();
             let people = db.list_people_steward().unwrap();
             assert!(people
                 .iter()
                 .any(|p| p.contact_info.as_deref() == Some("fromprotesttopolicy@gmail.com")));
-            let shares = db.generate_split_key_shares("steward-1").unwrap();
-            assert!(db.verify_recovery_shares(&shares[..2]).unwrap());
+            let (idx1, sh1) = db.issue_my_share("steward-1").unwrap();
+            assert_eq!(idx1, 1);
+            // Same steward requesting a second share MUST fail
+            assert!(db.issue_my_share("steward-1").is_err());
+            let (idx2, sh2) = db.issue_my_share("steward-2").unwrap();
+            assert_eq!(idx2, 2);
+            s1 = sh1;
+            s2 = sh2;
+            assert!(db.verify_recovery_shares(&[s1.clone(), s2.clone()]).unwrap());
         }
 
         // Third boot with missing keyfile MUST fail closed
         std::fs::remove_file(&key_path).unwrap();
-        assert!(PodDb::open_file(&db_path, &key_path, packs).is_err());
+        assert!(PodDb::open_file(&db_path, &key_path, packs.clone()).is_err());
+
+        // Offline recover-key rebuilds master.key from the 2 steward shares and DB reopens cleanly!
+        PodDb::recover_key_file(&db_path, &key_path, &[s1, s2]).unwrap();
+        {
+            let db = PodDb::open_file(&db_path, &key_path, packs).unwrap();
+            let people = db.list_people_steward().unwrap();
+            assert!(people
+                .iter()
+                .any(|p| p.contact_info.as_deref() == Some("fromprotesttopolicy@gmail.com")));
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2167,5 +2385,79 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn run2_fixes_bootstrap_demo_fence_youth_codename_cookie_and_no_501c3_ui() {
+        // 1. UI contains zero 501(c)(3) / EIN / Face ID / Paper Recovery Pass claims
+        assert!(!ui::INDEX_HTML.contains("501(c)(3)"));
+        assert!(!ui::INDEX_HTML.contains("Face ID"));
+        assert!(!ui::INDEX_HTML.contains("Paper Recovery Pass"));
+        assert!(!ui::APP_JS.contains("501(c)(3)"));
+        assert!(!ui::APP_JS.contains("EIN Verified"));
+
+        // 2. Demo mode fence refuses non-loopback or public host
+        let lan: SocketAddr = "0.0.0.0:8790".parse().unwrap();
+        let lo: SocketAddr = "127.0.0.1:8790".parse().unwrap();
+        assert!(demo_mode_allowed(true, &lan, None).is_err());
+        assert!(demo_mode_allowed(true, &lo, Some("org.example.org")).is_err());
+        assert!(demo_mode_allowed(true, &lo, None).unwrap());
+        assert!(!demo_mode_allowed(false, &lan, Some("org.example.org")).unwrap());
+
+        // 3. First-run console bootstrap invite redeems to Ring 4, then no second bootstrap invite is issued
+        let db = test_db();
+        let boot_token = db.bootstrap_invite_if_needed().unwrap().unwrap();
+        let (sess_tok, ring) = db.redeem_invite(&boot_token, "Real Child Name", "District 1").unwrap();
+        assert_eq!(ring, TrustRing::Ring4Steward);
+        assert!(db.bootstrap_invite_if_needed().unwrap().is_none());
+        // Youth mode pack must NOT store typed name on invite redeem either
+        let people = db.list_people_steward().unwrap();
+        assert!(!people.iter().any(|p| p.handle_or_name == "Real Child Name"));
+
+        // 4. Malformed valueless cookie before pod_session does NOT hide the valid session
+        let app = build_router(db);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ring3/briefs")
+                    .header("cookie", format!("flagonly; {SESSION_COOKIE}={sess_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // 5. Youth mode rejects even the old magic "parent-consent-on-file" contact string
+        let magic = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/checkin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"handle":"Alex","contact":"parent-consent-on-file","district":"D1","stance":"with_us","role_tag":"in"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(magic.status(), StatusCode::BAD_REQUEST);
+
+        // 6. Demo ring endpoint returns 403 when demo_mode is false
+        let demo_off = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/demo-ring")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"ring":4}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(demo_off.status(), StatusCode::FORBIDDEN);
     }
 }

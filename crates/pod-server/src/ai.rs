@@ -1,4 +1,4 @@
-use core_domain::{LocalPack, MobiusLoop, OrgMode, PersonStewardView, Stance, TrustRing, WalkRoute};
+use core_domain::{LocalPack, MobiusLoop, PersonStewardView, Stance, TrustRing, WalkRoute};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
@@ -321,17 +321,6 @@ fn build_offline_response(
         AiTask::DraftGrantNarrative => {
             let closed = loops.iter().filter(|l| l.status == "closed").count();
             let hours: f32 = people.iter().map(|p| p.hours_logged).sum();
-            let tax_clause = match (pack.org_mode, pack.ein_verified) {
-                (OrgMode::Charity501c3, true) => {
-                    "Compliance note: 501(c)(3) nonpartisan mode (steward-recorded EIN on file). Still review before citing tax-deductibility."
-                }
-                (OrgMode::Charity501c3, false) => {
-                    "Note: Do NOT claim 501(c)(3) tax-deductibility in this narrative until IRS EIN verification is recorded."
-                }
-                _ => {
-                    "Tax notice: This organization is not in 501(c)(3) mode. This draft is not a tax receipt and contributions are not tax-deductible."
-                }
-            };
             AiResponse {
                 side,
                 task,
@@ -352,7 +341,6 @@ fn build_offline_response(
                 ),
                 bullets: vec![
                     "Only logged pod counts are included — zero invented projections.".into(),
-                    tax_clause.into(),
                 ],
                 privacy_note: "Offline Rust coach • Anonymized pod counts only".into(),
             }
@@ -500,7 +488,7 @@ mod tests {
         assert_eq!(org.side, AiSide::Organizer);
         assert!(org.reply.contains("3 public testimonies"));
 
-        // Political club pack must NEVER get the nonpartisan-safe sentence
+        // Grant narrative never prints 501(c)(3) or tax-deductible claims
         let club: LocalPack =
             serde_json::from_str(include_str!("../../../packs/club-demo.json")).unwrap();
         let club_org = run_ai_coach(
@@ -516,9 +504,6 @@ mod tests {
             },
         )
         .await;
-        assert!(club_org
-            .bullets
-            .iter()
-            .any(|b| b.contains("not tax-deductible")));
+        assert!(!club_org.bullets.iter().any(|b| b.contains("501(c)(3)")));
     }
 }

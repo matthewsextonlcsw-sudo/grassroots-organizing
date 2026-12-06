@@ -77,11 +77,20 @@ pub fn validate_target_for_mode(mode: OrgMode, kind: TargetKind) -> Result<(), D
 }
 
 /// Screens campaign/loop free text in 501(c)(3) mode for explicit candidate electioneering phrases.
+/// Normalizes punctuation/tabs/newlines to single spaces so variants like "Elect: Bob" are caught.
 pub fn validate_c3_text_nonpartisan(mode: OrgMode, text: &str) -> Result<(), DomainError> {
     if mode != OrgMode::Charity501c3 {
         return Ok(());
     }
-    let lower = format!(" {} ", text.to_ascii_lowercase());
+    let normalized: String = text
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let padded = format!(" {normalized} ");
     const BLOCKED_PHRASES: [&str; 8] = [
         " elect ",
         " re-elect ",
@@ -92,7 +101,7 @@ pub fn validate_c3_text_nonpartisan(mode: OrgMode, text: &str) -> Result<(), Dom
         " endorse ",
         " candidate ",
     ];
-    if BLOCKED_PHRASES.iter().any(|p| lower.contains(p)) {
+    if BLOCKED_PHRASES.iter().any(|p| padded.contains(p)) {
         return Err(DomainError::CharityElectioneeringTextForbidden);
     }
     Ok(())
@@ -366,10 +375,11 @@ pub fn validate_public_feed_url(url: &str) -> Result<(), DomainError> {
     {
         return Err(DomainError::InvalidPublicFeedUrl);
     }
-    // Reject curl globbing brackets anywhere in path/query/fragment
+    // Reject curl globbing brackets anywhere in path, query, or fragment
     if parsed.path().contains('[')
         || parsed.path().contains(']')
         || parsed.query().is_some_and(|q| q.contains('[') || q.contains(']'))
+        || parsed.fragment().is_some_and(|f| f.contains('[') || f.contains(']'))
     {
         return Err(DomainError::InvalidPublicFeedUrl);
     }
@@ -698,10 +708,12 @@ pub fn optimize_walk_stops(stops: &[WalkStop]) -> Vec<WalkStop> {
 }
 
 /// Generate a nature-word + 3-digit anonymous codename (e.g. "Oak-482").
-/// Uses independent bits of `seed` for the word and number so all 9,000 combinations are reachable.
+/// Uses 30 words × 900 numbers = 27,000 combinations from independent bits of `seed`.
 pub fn generate_anonymous_codename(seed: u64) -> String {
-    const WORDS: [&str; 10] = [
+    const WORDS: [&str; 30] = [
         "Oak", "Cedar", "Maple", "Pine", "Birch", "River", "Harbor", "Meadow", "Brook", "Linden",
+        "Willow", "Alder", "Aspen", "Cypress", "Elm", "Fern", "Glade", "Hazel", "Juniper", "Laurel",
+        "Moss", "Orchard", "Poplar", "Ridge", "Sage", "Spruce", "Sycamore", "Timber", "Valley", "Wren",
     ];
     let word = WORDS[((seed >> 16) as usize) % WORDS.len()];
     let num = (seed % 900) + 100;

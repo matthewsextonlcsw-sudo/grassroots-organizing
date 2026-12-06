@@ -314,26 +314,41 @@ fn share_checksum(x: u8, y: &[u8; 32]) -> [u8; 4] {
     [d[0], d[1], d[2], d[3]]
 }
 
+/// Generate 32 random GF(256) slopes for a single 2-of-3 split-key ceremony.
+pub fn new_share_slopes() -> Zeroizing<[u8; 32]> {
+    let mut slopes = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut slopes[..]);
+    slopes
+}
+
+/// Compute a single checksummed Shamir share for index `x` (1..=3) from a ceremony's `slopes`.
+pub fn share_for_index(
+    master_key: &[u8; 32],
+    slopes: &[u8; 32],
+    x: u8,
+) -> Result<String, VaultError> {
+    if !(1..=3).contains(&x) {
+        return Err(VaultError::RecoveryFailed);
+    }
+    let mut y = Zeroizing::new([0u8; 32]);
+    for i in 0..32 {
+        // f(x) = s + slope * x in GF(256); uniform slope in 0..=255 => zero bias
+        y[i] = master_key[i] ^ gf256_mul(slopes[i], x);
+    }
+    let csum = share_checksum(x, &y);
+    let mut buf = Zeroizing::new(Vec::with_capacity(1 + 32 + 4));
+    buf.push(x);
+    buf.extend_from_slice(&*y);
+    buf.extend_from_slice(&csum);
+    Ok(format!("MO-SHARE-{}-{}", x, B64URL.encode(&*buf)))
+}
+
 /// Split a 32-byte master key into 3 unbiased GF(256) Shamir shares (any 2 recover the key).
 /// Each share carries a 4-byte SHA-256 integrity checksum.
 pub fn split_master_key_2_of_3(master_key: &[u8; 32]) -> Vec<String> {
-    let mut slopes = Zeroizing::new([0u8; 32]);
-    OsRng.fill_bytes(&mut slopes[..]);
-
+    let slopes = new_share_slopes();
     (1u8..=3u8)
-        .map(|x| {
-            let mut y = [0u8; 32];
-            for i in 0..32 {
-                // f(x) = s + slope * x in GF(256); uniform slope in 0..=255 => zero bias
-                y[i] = master_key[i] ^ gf256_mul(slopes[i], x);
-            }
-            let csum = share_checksum(x, &y);
-            let mut buf = Vec::with_capacity(1 + 32 + 4);
-            buf.push(x);
-            buf.extend_from_slice(&y);
-            buf.extend_from_slice(&csum);
-            format!("MO-SHARE-{}-{}", x, B64URL.encode(buf))
-        })
+        .map(|x| share_for_index(master_key, &slopes, x).expect("valid index 1..=3"))
         .collect()
 }
 

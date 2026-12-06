@@ -285,20 +285,42 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       <option value="la-seals-demo">National Demo: Save LA Seals (Santa Monica, CA)</option>
       <option value="club-demo">National Demo: Maple County Local Club</option>
     </select>
-    <select id="ringPreview" aria-label="Preview Trust Ring">
+    <select id="ringPreview" aria-label="Preview Trust Ring" style="display:none;">
       <option value="4">Viewing as: Ring 4 Steward</option>
       <option value="3">Viewing as: Ring 3 Core (Native App)</option>
       <option value="2">Viewing as: Ring 2 Vouched Volunteer</option>
       <option value="1">Viewing as: Ring 1 Public Stranger</option>
     </select>
-    <span id="modeBadge" class="pill c3">501(c)(3) Safe Mode</span>
-    <button class="ctrl-btn" id="anonModeBtn" title="Org Starting Setting: Standard vs 100% Anonymous Mode">Identity: Standard</button>
+    <button class="ctrl-btn" id="inviteSignInBtn">Sign In (Invite)</button>
+    <button class="ctrl-btn" id="anonModeBtn" title="Org Starting Setting: Standard vs Anonymous Mode">Identity: Standard</button>
     <button class="ctrl-btn" id="offlineToggleBtn" title="Simulate lost Wi-Fi / cell signal">Go Offline (Test)</button>
-    <button class="ctrl-btn" id="aiOptInBtn" title="Optional Offline Helper Settings (OFF by default)">Helper: OFF (0 MB)</button>
+    <button class="ctrl-btn" id="aiOptInBtn" title="Optional Offline Helper Settings (OFF by default)">Helper: OFF</button>
     <span id="queueBadge" class="pill" style="display:none;">0 queued</span>
     <button class="ctrl-btn" id="cleanSignoutBtn">Clean Sign-Out</button>
   </div>
 </header>
+
+<div id="demoModeBanner" style="display:none;background:#991b1b;color:#fff;padding:8px 18px;font-weight:700;font-size:0.85rem;text-align:center;">
+  LOCAL DEMO MODE ACTIVE — Ring switcher enabled for testing on this computer only. Do not enter real people's private data.
+</div>
+
+<div id="inviteModal" style="display:none;position:fixed;inset:0;background:rgba(27,26,24,0.65);z-index:110;align-items:center;justify-content:center;padding:16px;">
+  <div class="card" style="max-width:460px;width:100%;margin:0;">
+    <h2 style="margin-top:0;">Sign In With One-Time Invite</h2>
+    <p class="small">Paste your 10-minute single-use invite token (or the console bootstrap invite on first setup).</p>
+    <label class="lbl">Invite Token</label>
+    <input id="invTokenInput" placeholder="v1|..." />
+    <label class="lbl">Display Handle (codename auto-assigned in Anonymous/Youth Mode)</label>
+    <input id="invHandleInput" placeholder="e.g. Oak-482" />
+    <label class="lbl">District / Zone</label>
+    <input id="invDistrictInput" placeholder="e.g. District 1" value="District 1" />
+    <p id="invErrMsg" class="small" style="color:var(--red);margin:4px 0;"></p>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;">
+      <button class="btn" id="redeemInviteBtn">Sign In</button>
+      <button class="btn soft" id="inviteCloseBtn">Close</button>
+    </div>
+  </div>
+</div>
 
 <div id="aiOptInModal" style="display:none;position:fixed;inset:0;background:rgba(27,26,24,0.65);z-index:100;align-items:center;justify-content:center;padding:16px;">
   <div class="card" style="max-width:480px;width:100%;margin:0;">
@@ -331,8 +353,8 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       <p class="small" style="margin:4px 0 0;">Optional encrypted phone/email (hidden from Ring 1 &amp; 2, visible only to Ring 3/4 Stewards).</p>
     </div>
     <div style="background:var(--purple-bg);border:1px solid #d8b4fe;padding:12px;border-radius:10px;margin:10px 0;">
-      <strong>100% Anonymous / Zero-PII Mode</strong>
-      <p class="small" style="margin:4px 0 0;">Zero names, zero emails, and zero phone numbers stored on the server. Members sign in with a phone device key + Face ID/PIN, get vouched in person via a 10-min QR code, and keep a Paper Recovery Pass.</p>
+      <strong>Anonymous Codename Mode</strong>
+      <p class="small" style="margin:4px 0 0;">Server assigns random codenames automatically. No phone numbers or emails are accepted, and enabling this mode scrubs stored contacts and old handles. Sign-in is by one-time invite.</p>
     </div>
     <p id="anonModeStatus" class="small" style="font-weight:700;margin:10px 0;"></p>
     <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;">
@@ -430,7 +452,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <div>
             <h3 style="margin:0;">Campaigns &amp; Grassroots Marketing Hub</h3>
-            <p class="small" style="margin:2px 0 0;">Launch campaigns (with 501(c)(3) guardrails), track QR channels, share Bring-3 friend links, and A/B test pitches.</p>
+            <p class="small" style="margin:2px 0 0;">Launch campaigns, track QR channels, share Bring-3 friend links, and A/B test pitches.</p>
           </div>
           <a class="btn soft" href="/print/flyer" target="_blank" style="text-decoration:none;font-size:0.8rem;">Open Bilingual QR Flyer</a>
         </div>
@@ -443,7 +465,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
             <option value="public_board">Public Board</option>
             <option value="school_board">School Board</option>
             <option value="agency_commission">Agency / Commission</option>
-            <option value="candidate">Candidate (501c3 Blocked!)</option>
+            <option value="ballot_measure">Ballot Measure</option>
           </select>
           <select id="campAnonLock" class="field" style="width:auto;margin:0;">
             <option value="false">Standard Identity</option>
@@ -581,14 +603,13 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         <h2>10-Second QR Check-In &amp; Paper Quick-Entry</h2>
         <p class="small">Zero App Store download. Nicknames welcome. Works even in airplane mode (queues locally and syncs via <code>mobiusrelay.org</code>).</p>
         <div id="anonCheckinBanner" class="card warn" style="display:none;padding:10px 12px;margin:8px 0;">
-          <strong>100% Anonymous Mode Active:</strong> Zero real names, emails, or phones are accepted or saved.
+          <strong>Anonymous Codename Mode Active:</strong> The server assigns a unique random codename automatically; no phone or email is accepted.
           <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <button type="button" class="btn soft" id="genCodenameBtn" style="padding:5px 10px;font-size:0.78rem;">New Random Codename</button>
-            <span class="small">Paper Recovery Pass: <code id="anonPassCode">----</code></span>
+            <button type="button" class="btn soft" id="genCodenameBtn" style="padding:5px 10px;font-size:0.78rem;">Preview Random Codename</button>
           </div>
         </div>
-        <label class="lbl">Name or Handle (Alias OK)</label>
-        <input id="ciHandle" placeholder="e.g. Maya-11thGrade or Surfer-Sam" />
+        <label class="lbl">Name or Handle (Codename auto-assigned in Anonymous / Youth Mode)</label>
+        <input id="ciHandle" placeholder="e.g. Oak-482 or Surfer-Sam" />
         <div id="ciContactWrap">
           <label class="lbl">Optional Contact (Hidden from Ring 1 &amp; 2!)</label>
           <input id="ciContact" placeholder="Phone or email (encrypted at rest)" />
@@ -620,7 +641,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
           <a class="btn sec" href="/print/flyer" target="_blank" style="text-decoration:none;">Open Printable Bilingual QR Flyer</a>
           <a class="btn soft" href="/print/action-sheet" target="_blank" style="text-decoration:none;">1-Page Action Sheet PDF</a>
         </div>
-        <h3 style="margin-top:16px;">Verified Local Allies (Zero Roster Sharing)</h3>
+        <h3 style="margin-top:16px;">Local Community Contacts</h3>
         <div id="alliesBox"></div>
       </div>
     </div>
@@ -787,8 +808,8 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 
       <div class="grid-2">
         <div class="card purple">
-          <h3>Ring 3 Strategy Briefs (Hold-to-View + Watermark + Canary Phrasing)</h3>
-          <p class="small">In production, Ring 3 never opens in web browsers — native iOS/Android apps enforce Android <code>FLAG_SECURE</code> blackout + iOS quiet 2-Steward screenshot alerts.</p>
+          <h3>Ring 3 Strategy Briefs (Watermark + Keyed Canary)</h3>
+          <p class="small">In a web browser, screenshots are not blocked. Native mobile screenshot protections are planned for Phase 2.</p>
           <button class="btn sec" id="holdRevealBtn">Hold / Toggle Reveal Brief</button>
           <div id="briefsBox"></div>
         </div>
@@ -798,7 +819,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
           <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
             <button class="btn" id="newInviteBtn">Create 10-Min Single-Use Vouch Invite</button>
             <button class="btn soft" id="exportApproveBtn">Tap 2-Steward Roster Export</button>
-            <button class="btn sec" id="splitKeyBtn">Generate 2-of-3 Split-Key Shares</button>
+            <button class="btn sec" id="splitKeyBtn">Claim My Recovery Share (1 of 3)</button>
           </div>
           <div id="vaultResultBox" class="card soft" style="display:none;margin-bottom:12px;"></div>
           <h3>Steward-Only Audit Log</h3>
@@ -814,8 +835,8 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       <div class="card">
         <h2>Safe Workload &amp; Confidence Pulse</h2>
         <p class="small">Structured operational sliders only — zero clinical or crisis text traps.</p>
-        <label class="lbl">Your Name / Handle</label>
-        <input id="pHandle" value="Maya-11thGrade" />
+        <label class="lbl">Your Handle (automatically uses your signed-in session)</label>
+        <input id="pHandle" value="Volunteer" />
         <label class="lbl">Task Workload (1 = Room for more, 2 = Just right, 3 = Overloaded — send backup!)</label>
         <input id="pLoad" type="range" min="1" max="3" value="2" />
         <label class="lbl">Civic Readiness / Confidence (1 to 5)</label>
@@ -834,7 +855,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 
       <div class="card">
         <h2>1-Click Printable Reports &amp; Clean Exports</h2>
-        <p class="small">Every report prints ONLY logged facts (zero minor PII, honest tax-status rules).</p>
+        <p class="small">Every report prints only logged pod facts (zero minor PII).</p>
         <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
           <a class="btn" href="/print/impact-report" target="_blank" style="text-decoration:none;text-align:center;">Open 1-Click Anonymized Impact Report</a>
           <a class="btn sec" href="/print/action-sheet" target="_blank" style="text-decoration:none;text-align:center;">Open 1-Page Grassroots Action Sheet PDF</a>
@@ -1091,16 +1112,12 @@ document.getElementById('ringPreview').addEventListener('change', async (e) => {
 function renderAll() {
   if (!STATE) return;
   const p = STATE.pack;
+  const sess = STATE.session || { authenticated: false, trust_ring: 1, demo_mode: false };
   document.getElementById('packSelect').value = p.id;
-  document.getElementById('orgSubtitle').textContent = `${p.name} • ${p.place} • ${p.languages.join(' / ')}`;
-  const mb = document.getElementById('modeBadge');
-  if (p.org_mode === 'charity501c3') {
-    mb.textContent = p.ein_verified ? '501(c)(3) Verified' : '501(c)(3) Safe Mode (EIN Unverified)';
-    mb.className = 'pill c3';
-  } else {
-    mb.textContent = p.org_mode.toUpperCase() + ' Mode';
-    mb.className = 'pill club';
-  }
+  document.getElementById('orgSubtitle').textContent = `${p.name} • ${p.place} • ${(p.languages || []).join(' / ')}`;
+  document.getElementById('ringPreview').style.display = sess.demo_mode ? '' : 'none';
+  document.getElementById('demoModeBanner').style.display = sess.demo_mode ? 'block' : 'none';
+  document.getElementById('inviteSignInBtn').style.display = sess.authenticated ? 'none' : '';
   document.getElementById('donateLinkBtn').href = safeHttpsUrl(p.donate_url);
 
   // Loops
@@ -1163,17 +1180,8 @@ function renderAll() {
   anonBtn.style.borderColor = anon ? '#d8b4fe' : '#44403c';
   document.getElementById('ciContactWrap').style.display = (anon || p.youth_mode) ? 'none' : 'block';
   document.getElementById('anonCheckinBanner').style.display = anon ? 'block' : 'none';
-  if (anon) {
-    let pass = sessionStorage.getItem('go_anon_pass');
-    if (!pass) {
-      const seg = () => String(1000 + cryptoRandInt(9000));
-      pass = `${seg()}-${seg()}-${seg()}-${seg()}`;
-      sessionStorage.setItem('go_anon_pass', pass);
-    }
-    document.getElementById('anonPassCode').textContent = pass;
-  }
   document.getElementById('anonModeStatus').textContent = anon
-    ? 'Current Org Setting: 100% Anonymous / Zero-PII Mode is ON.'
+    ? 'Current Org Setting: Anonymous Codename Mode is ON.'
     : 'Current Org Setting: Standard Mode (encrypted optional contact).';
   document.getElementById('toggleAnonModeBtn').textContent = anon
     ? 'Switch Back to Standard Mode'
@@ -1362,27 +1370,29 @@ document.getElementById('holdRevealBtn').addEventListener('click', () => {
   document.querySelectorAll('.brief-box').forEach(b => b.classList.toggle('revealed'));
 });
 document.getElementById('newInviteBtn').addEventListener('click', async () => {
-  const res = await apiPost('/api/invites', { target_ring: 2, created_by: 'Steward' });
+  const res = await apiPost('/api/invites', { target_ring: 2 });
   const box = document.getElementById('vaultResultBox');
   box.style.display = 'block';
-  box.innerHTML = `<strong>Single-Use 10-Min Vouch Code:</strong> <code>${res.code}</code> (Expires: ${res.expires_at})`;
+  if (res.error) { box.textContent = res.error; return; }
+  box.innerHTML = html`<strong>Single-Use 10-Min Vouch Invite:</strong> <code>${res.code}</code> (Expires: ${res.expires_at})`;
   await loadState();
 });
 document.getElementById('exportApproveBtn').addEventListener('click', async () => {
-  const res = await apiPost('/api/export/request', { steward_name: 'Steward' });
+  const res = await apiPost('/api/export/request', {});
   const box = document.getElementById('vaultResultBox');
   box.style.display = 'block';
+  if (res.error) { box.textContent = res.error; return; }
   box.innerHTML = res.unlocked
-    ? '<strong>2/2 Steward Approvals Met!</strong> Encrypted roster export unlocked and logged.'
-    : `<strong>Export Approval ${res.approvals}/2 recorded.</strong> Second Steward must tap Approve to unlock.`;
+    ? '<strong>2/2 Distinct Steward Approvals Recorded!</strong> Both Ring 4 approvals are logged in the audit trail.'
+    : html`<strong>Export Approval ${res.approvals}/2 recorded.</strong> A second distinct Ring 4 Steward must tap Approve within 15 minutes.`;
   await loadState();
 });
 document.getElementById('splitKeyBtn').addEventListener('click', async () => {
-  const res = await apiPost('/api/backup/split-key', {});
+  const res = await apiPost('/api/backup/my-share', {});
   const box = document.getElementById('vaultResultBox');
   box.style.display = 'block';
-  box.innerHTML = '<strong>2-of-3 Split-Key Recovery Shares (Give 1 to each Steward):</strong><br>' +
-    (res.shares || []).map(s => `<code style="display:block;margin-top:4px;word-break:break-all;">${s}</code>`).join('');
+  if (res.error) { box.textContent = res.error; return; }
+  box.innerHTML = html`<strong>Your Recovery Share (#${res.share_index} of ${res.total}, shown once — save offline):</strong><br><code style="display:block;margin-top:4px;word-break:break-all;">${res.share}</code><p class="small" style="margin:6px 0 0;">Any 2 of 3 steward shares rebuild <code>master.key</code> via <code>pod-server recover-key</code>.</p>`;
 });
 
 document.getElementById('pulseBtn').addEventListener('click', async () => {
@@ -1773,7 +1783,7 @@ function syncAiOptInUi() {
   const aiActive = orgAllowed && userOptedIn;
 
   const optBtn = document.getElementById('aiOptInBtn');
-  optBtn.textContent = aiActive ? 'Helper: ON (Local)' : 'Helper: OFF (0 MB)';
+  optBtn.textContent = aiActive ? 'Helper: ON (Pod)' : 'Helper: OFF';
   optBtn.style.background = aiActive ? '#166534' : '#292524';
   optBtn.style.borderColor = aiActive ? '#22c55e' : '#44403c';
 
@@ -1791,18 +1801,18 @@ function syncAiOptInUi() {
   if (!orgAllowed) {
     userBtn.disabled = true;
     userBtn.className = 'btn soft';
-    userBtn.textContent = 'Disabled by Group Policy';
-    statusEl.textContent = 'Group Stewards turned off the optional helper for this group. Zero AI is active.';
+    userBtn.textContent = 'Disabled in Browser';
+    statusEl.textContent = 'Optional helper is hidden in this browser.';
   } else if (userOptedIn) {
     userBtn.disabled = false;
     userBtn.className = 'btn red';
-    userBtn.textContent = '1-Tap Remove Helper & Turn OFF';
-    statusEl.textContent = 'Status: ON (100% local on this device, zero cloud PII). Tap below to remove anytime.';
+    userBtn.textContent = '1-Tap Turn OFF Helper';
+    statusEl.textContent = 'Status: ON (runs on your pod server, nothing downloaded). Tap below to turn off anytime.';
   } else {
     userBtn.disabled = false;
     userBtn.className = 'btn';
-    userBtn.textContent = 'Enable / Download Optional Helper (Local Only)';
-    statusEl.textContent = 'Status: OFF (0 MB installed). Nothing runs unless you opt in here.';
+    userBtn.textContent = 'Enable Optional Helper (Pod Server)';
+    statusEl.textContent = 'Status: OFF. Nothing runs unless you opt in here.';
   }
 }
 
@@ -1840,7 +1850,7 @@ function renderOrgDashboard(ringNum) {
 
   const p = STATE.pack;
   document.getElementById('dashOrgTitle').textContent = `${p.name} — Org Command Dashboard`;
-  document.getElementById('dashOrgSub').textContent = `${p.place} • ${p.org_mode.toUpperCase()} • ${p.anonymous_mode ? '100% Anonymous Zero-PII' : 'Standard Encrypted Mode'}`;
+  document.getElementById('dashOrgSub').textContent = `${p.place} • ${p.anonymous_mode ? 'Anonymous Codename Mode' : 'Standard Encrypted Mode'}`;
 
   const people = STATE.people || [];
   const withUs = people.filter(x => x.stance === 'with_us').length;
@@ -1862,7 +1872,7 @@ function renderOrgDashboard(ringNum) {
   const stagingCount = (STATE.staging_areas || []).length;
   const notes = STATE.activity_notes || [];
 
-  document.getElementById('dashKpiGrid').innerHTML = `
+  document.getElementById('dashKpiGrid').innerHTML = html`
     <div class="kpi-card">
       <div class="kpi-label">Active Möbius Loop</div>
       <div class="kpi-val">${active ? 'Loop #' + active.loop_number : 'None'}</div>
@@ -1893,9 +1903,9 @@ function renderOrgDashboard(ringNum) {
       <div class="kpi-sub">${stopsCount} walk stops • ${notes.length} live alerts</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Safety &amp; Legal</div>
-      <div class="kpi-val" style="font-size:1.1rem;padding-top:4px;">${p.anonymous_mode ? 'Zero-PII' : 'Encrypted'}</div>
-      <div class="kpi-sub">${p.ein_verified ? 'EIN Verified' : 'EIN Unverified'} • AI ${localStorage.getItem('go_ai_user_opted_in') === 'true' ? 'ON' : 'OFF'}</div>
+      <div class="kpi-label">Privacy Posture</div>
+      <div class="kpi-val" style="font-size:1.1rem;padding-top:4px;">${p.anonymous_mode ? 'Codenames' : 'Encrypted'}</div>
+      <div class="kpi-sub">${p.youth_mode ? 'Youth Mode ON' : 'Standard'} • Helper ${localStorage.getItem('go_ai_user_opted_in') === 'true' ? 'ON' : 'OFF'}</div>
     </div>
   `;
 
@@ -1921,13 +1931,12 @@ function renderOrgDashboard(ringNum) {
     ? backupReqs.map(x => `<div class="row-item"><span><strong>${escapeHtml(x.person_handle)}</strong> requested backup (Load ${x.workload}/3, Ready ${x.readiness}/5)</span></div>`).join('')
     : '<p class="small">Everyone is steady — zero backup requests right now.</p>';
 
-  document.getElementById('dashComplianceBox').innerHTML = `
-    <strong>Org Guardrails</strong>
+  document.getElementById('dashComplianceBox').innerHTML = html`
+    <strong>Org Privacy Settings</strong>
     <ul style="margin:6px 0 0 18px;padding:0;" class="small">
-      <li>Tax Boundary: <strong>${p.org_mode === 'charity501c3' ? '501(c)(3) Nonpartisan Lock Active' : p.org_mode}</strong></li>
-      <li>Identity Posture: <strong>${p.anonymous_mode ? '100% Anonymous (Zero PII saved)' : 'Standard (Ring 1/2 Redacted)'}</strong></li>
-      <li>Optional AI Helper: <strong>${localStorage.getItem('go_ai_org_allowed') === 'false' ? 'Locked OFF by Group' : 'Allowed (Opt-in Only)'}</strong></li>
-      <li>Tax Receipt Language: <strong>${p.ein_verified ? 'Verified EIN' : 'Safe Mode (Never claims tax-deductible)'}</strong></li>
+      <li>Identity Posture: <strong>${p.anonymous_mode ? 'Anonymous Codename Mode (contacts refused)' : 'Standard (Ring 1/2 contacts redacted)'}</strong></li>
+      <li>Youth Guardrails: <strong>${p.youth_mode ? 'ON (codenames only, contacts refused)' : 'Off'}</strong></li>
+      <li>Optional Helper: <strong>${localStorage.getItem('go_ai_user_opted_in') === 'true' ? 'Enabled in this browser (Pod Server)' : 'OFF'}</strong></li>
     </ul>
   `;
 
@@ -2349,6 +2358,39 @@ window.editLocalNickname = function(personId, handle) {
   localStorage.setItem('go_local_nicknames', JSON.stringify(nicks));
   renderAll();
 };
+
+// Invite sign-in modal + /join#<token> auto-fill
+document.getElementById('inviteSignInBtn').addEventListener('click', () => {
+  document.getElementById('inviteModal').style.display = 'flex';
+});
+document.getElementById('inviteCloseBtn').addEventListener('click', () => {
+  document.getElementById('inviteModal').style.display = 'none';
+});
+document.getElementById('redeemInviteBtn').addEventListener('click', async () => {
+  const errEl = document.getElementById('invErrMsg');
+  errEl.textContent = '';
+  const token = document.getElementById('invTokenInput').value.trim();
+  if (!token) { errEl.textContent = 'Paste your invite token first.'; return; }
+  const res = await fetch('/api/auth/redeem-invite', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      token,
+      handle: document.getElementById('invHandleInput').value.trim(),
+      district: document.getElementById('invDistrictInput').value.trim() || 'District 1'
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { errEl.textContent = data.error || 'Invite rejected'; return; }
+  document.getElementById('invTokenInput').value = '';
+  document.getElementById('inviteModal').style.display = 'none';
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  await loadState();
+});
+if (location.pathname === '/join' && location.hash && location.hash.length > 1) {
+  document.getElementById('invTokenInput').value = decodeURIComponent(location.hash.slice(1));
+  document.getElementById('inviteModal').style.display = 'flex';
+}
 
 setQueue(getQueue());
 syncAiOptInUi();

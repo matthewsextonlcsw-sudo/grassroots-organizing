@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +13,7 @@ use core_domain::{
 };
 use crypto_vault::{
     canary_variant_index, decrypt_field_aad, encrypt_field_aad, generate_master_key,
-    load_or_create_master_key, recover_master_key, sign_token, split_master_key_2_of_3,
+    load_or_create_master_key, new_share_slopes, recover_master_key, share_for_index, sign_token,
     verify_token,
 };
 use rand::{rngs::OsRng, RngCore};
@@ -81,13 +83,33 @@ fn random_u64() -> u64 {
 
 fn sanitize_pack_for_storage(pack: &LocalPack) -> LocalPack {
     let mut clean = pack.clone();
-    // Never duplicate plaintext contacts, briefs, or pod member lists into org_state.pack_json
+    // Never duplicate people, briefs, walk routes, staging areas, pods, or campaigns into org_state.pack_json
+    // (all live in their own ring-gated SQLite tables).
     clean.sample_people.clear();
     clean.sample_briefs.clear();
-    for pod in &mut clean.pods {
-        pod.members.clear();
-    }
+    clean.sample_walk_routes.clear();
+    clean.staging_areas.clear();
+    clean.sample_campaigns.clear();
+    clean.pods.clear();
     clean
+}
+
+/// Generate a codename not currently held by any row in `people`.
+pub fn unique_codename(tx: &Transaction<'_>) -> Result<String, String> {
+    for _ in 0..64 {
+        let name = generate_anonymous_codename(random_u64());
+        let taken: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM people WHERE handle_or_name = ?1",
+                params![name],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if taken == 0 {
+            return Ok(name);
+        }
+    }
+    Err("No unique codename available".to_string())
 }
 
 impl PodDb {
@@ -194,26 +216,17 @@ impl PodDb {
         };
 
         if has_org > 0 {
-            if let Some(kcv) = existing_kcv {
-                if !kcv.is_empty() {
-                    let pt = decrypt_field_aad(&db.master_key, "org_state.key_check|1", &kcv)
-                        .map_err(|_| {
-                            "Master key does not match existing database key_check".to_string()
-                        })?;
-                    if pt != "kcv-v1" {
-                        return Err("Master key verification value mismatch".to_string());
-                    }
-                }
-            } else {
-                // Upgrade older DB row with a key_check bound to current key
-                let kcv = encrypt_field_aad(&db.master_key, "org_state.key_check|1", "kcv-v1")
-                    .map_err(|e| e.to_string())?;
-                let c = db.conn.lock().unwrap_or_else(|p| p.into_inner());
-                c.execute(
-                    "UPDATE org_state SET key_check = ?1 WHERE id = 1",
-                    params![kcv],
-                )
-                .map_err(|e| e.to_string())?;
+            let kcv = existing_kcv
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    "Database predates key storage (missing key_check); start with a fresh DATA_DIR"
+                        .to_string()
+                })?;
+            let pt = decrypt_field_aad(&db.master_key, "org_state.key_check|1", &kcv).map_err(
+                |_| "Master key does not match existing database key_check".to_string(),
+            )?;
+            if pt != "kcv-v1" {
+                return Err("Master key verification value mismatch".to_string());
             }
         } else if !db.packs.is_empty() {
             let first = db.packs[0].clone();
@@ -305,6 +318,16 @@ impl PodDb {
                 steward_person_id TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (request_id, steward_person_id)
+            );
+            CREATE TABLE IF NOT EXISTS key_ceremony (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                slopes_enc TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS key_share_grants (
+                steward_person_id TEXT PRIMARY KEY,
+                share_index INTEGER NOT NULL UNIQUE,
+                issued_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS walk_routes (
                 id TEXT PRIMARY KEY,
@@ -758,39 +781,52 @@ impl PodDb {
         })
     }
 
+    /// Issue one console bootstrap Ring 4 invite on first run when no session has ever been created.
+    pub fn bootstrap_invite_if_needed(&self) -> Result<Option<String>, String> {
+        let ever_signed_in: i64 = {
+            let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+            c.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?
+        };
+        if ever_signed_in > 0 {
+            return Ok(None);
+        }
+        let (token, _exp) = self.create_single_use_invite(
+            TrustRing::Ring4Steward,
+            "console-bootstrap",
+            TrustRing::Ring4Steward,
+        )?;
+        Ok(Some(token))
+    }
+
     pub fn create_demo_session_for_ring(&self, ring: TrustRing) -> Result<String, String> {
         let ring_u = ring as u8;
-        let person_id: String = {
-            let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-            let found: Option<String> = c
+        let pid = format!("demo-ring-{ring_u}");
+        self.with_tx(|tx| {
+            let exists: i64 = tx
                 .query_row(
-                    "SELECT id FROM people WHERE trust_ring = ?1 ORDER BY rowid ASC LIMIT 1",
-                    params![ring_u],
+                    "SELECT COUNT(*) FROM people WHERE id = ?1",
+                    params![pid],
                     |r| r.get(0),
                 )
-                .optional()
                 .map_err(|e| e.to_string())?;
-            match found {
-                Some(id) => id,
-                None => {
-                    let pid = format!("demo-ring-{ring_u}-{}", uuid::Uuid::new_v4());
-                    let enc = encrypt_field_aad(
-                        &self.master_key,
-                        &format!("people.contact_enc|{pid}"),
-                        "",
-                    )
-                    .map_err(|e| e.to_string())?;
-                    c.execute(
-                        "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
-                         VALUES (?1, ?2, ?3, ?4, 'Demo-Bootstrap', 'with_us', 'District 1', 0.0, 0)",
-                        params![pid, format!("Demo-Ring{ring_u}"), enc, ring_u],
-                    )
-                    .map_err(|e| e.to_string())?;
-                    pid
-                }
+            if exists == 0 {
+                let enc = encrypt_field_aad(
+                    &self.master_key,
+                    &format!("people.contact_enc|{pid}"),
+                    "",
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                     VALUES (?1, ?2, ?3, ?4, 'Demo-Bootstrap', 'with_us', 'District 1', 0.0, 0)",
+                    params![pid, format!("Demo-Ring{ring_u}"), enc, ring_u],
+                )
+                .map_err(|e| e.to_string())?;
             }
-        };
-        self.create_session_for_person(&person_id)
+            Ok(())
+        })?;
+        self.create_session_for_person(&pid)
     }
 
     pub fn session_for_token(&self, raw_token: &str) -> Result<Option<AuthSession>, String> {
@@ -842,9 +878,10 @@ impl PodDb {
         serde_json::from_str(&json).map_err(|e| format!("Corrupt org pack JSON: {e}"))
     }
 
-    /// Toggle 100% Anonymous / Zero-PII Mode atomically; when enabling, purges stored contacts and scrubs handles.
+    /// Toggle Anonymous Mode atomically; when enabling, scrubs contacts and old names across ALL tables,
+    /// then checkpoints WAL & runs VACUUM so deleted plaintext does not linger in free pages.
     pub fn set_anonymous_mode(&self, enabled: bool, actor_id: &str) -> Result<LocalPack, String> {
-        self.with_tx(|tx| {
+        let pack = self.with_tx(|tx| {
             let json: String = tx
                 .query_row("SELECT pack_json FROM org_state WHERE id = 1", [], |r| {
                     r.get(0)
@@ -861,19 +898,19 @@ impl PodDb {
             .map_err(|e| e.to_string())?;
 
             if enabled {
-                // Purge encrypted contacts and anonymize handles on disk
                 let mut stmt = tx
-                    .prepare("SELECT id FROM people")
+                    .prepare("SELECT id, handle_or_name FROM people")
                     .map_err(|e| e.to_string())?;
-                let ids: Vec<String> = stmt
-                    .query_map([], |r| r.get(0))
+                let rows: Vec<(String, String)> = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                     .map_err(|e| e.to_string())?
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| e.to_string())?;
                 drop(stmt);
 
-                for pid in ids {
-                    let codename = generate_anonymous_codename(random_u64());
+                let mut rename_map: HashMap<String, String> = HashMap::new();
+                for (pid, old_name) in rows {
+                    let codename = unique_codename(tx)?;
                     let empty_enc = encrypt_field_aad(
                         &self.master_key,
                         &format!("people.contact_enc|{pid}"),
@@ -885,14 +922,47 @@ impl PodDb {
                         params![codename, empty_enc, pid],
                     )
                     .map_err(|e| e.to_string())?;
+                    rename_map.insert(old_name, codename);
                 }
-                tx.execute(
-                    "UPDATE pulse_checkins SET person_handle = 'Anonymous'",
-                    [],
+
+                // Remap org_pods lead & members to their new codenames (drop unknown names)
+                let mut pstmt = tx
+                    .prepare("SELECT id, lead, members_json FROM org_pods")
+                    .map_err(|e| e.to_string())?;
+                let pods: Vec<(String, String, String)> = pstmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                drop(pstmt);
+
+                for (pod_id, old_lead, mj) in pods {
+                    let new_lead = rename_map
+                        .get(&old_lead)
+                        .cloned()
+                        .unwrap_or_else(|| "Pod Leader".to_string());
+                    let old_mems: Vec<String> = serde_json::from_str(&mj).unwrap_or_default();
+                    let new_mems: Vec<String> = old_mems
+                        .into_iter()
+                        .filter_map(|m| rename_map.get(&m).cloned())
+                        .collect();
+                    let next_mj = serde_json::to_string(&new_mems).unwrap_or_else(|_| "[]".into());
+                    tx.execute(
+                        "UPDATE org_pods SET lead = ?1, members_json = ?2, member_count = ?3 WHERE id = ?4",
+                        params![new_lead, next_mj, new_mems.len() as u32, pod_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+
+                tx.execute_batch(
+                    "UPDATE leader_huddle SET sender = sender_role;
+                     UPDATE activity_notes SET author = 'Field Alert';
+                     UPDATE staging_areas SET captain = 'Staging Captain';
+                     UPDATE mobius_loops SET owner = 'Loop Owner', backup = 'Backup';
+                     UPDATE pulse_checkins SET person_handle = 'Anonymous';
+                     UPDATE rsvps SET person_handle = 'Anonymous';",
                 )
                 .map_err(|e| e.to_string())?;
-                tx.execute("UPDATE rsvps SET person_handle = 'Anonymous'", [])
-                    .map_err(|e| e.to_string())?;
             }
 
             tx.execute(
@@ -905,7 +975,13 @@ impl PodDb {
             .map_err(|e| e.to_string())?;
 
             Ok(pack)
-        })
+        })?;
+
+        if enabled {
+            let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+            let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+        }
+        Ok(pack)
     }
 
     /// Add an official public safety / 511 traffic / OEM feed to the active pack atomically.
@@ -1129,8 +1205,13 @@ impl PodDb {
             let (id, sender, sender_role, pod_name, enc, created_at) =
                 row.map_err(|e| e.to_string())?;
             let aad = format!("leader_huddle.body_enc|{id}");
-            let body = decrypt_field_aad(&self.master_key, &aad, &enc)
-                .map_err(|_| "Failed to decrypt leader huddle message".to_string())?;
+            let body = match decrypt_field_aad(&self.master_key, &aad, &enc) {
+                Ok(b) => b,
+                Err(_) => {
+                    eprintln!("[pod-server] warning: failed to decrypt leader_huddle row id={id}");
+                    "[Undecryptable row — check master.key]".to_string()
+                }
+            };
             out.push(LeaderMessage {
                 id,
                 sender,
@@ -1415,12 +1496,13 @@ impl PodDb {
                 None
             } else {
                 let aad = format!("people.contact_enc|{id}");
-                let dec = decrypt_field_aad(&self.master_key, &aad, &enc)
-                    .map_err(|_| format!("Failed to decrypt contact for person {id}"))?;
-                if dec.is_empty() {
-                    None
-                } else {
-                    Some(dec)
+                match decrypt_field_aad(&self.master_key, &aad, &enc) {
+                    Ok(dec) if !dec.is_empty() => Some(dec),
+                    Ok(_) => None,
+                    Err(_) => {
+                        eprintln!("[pod-server] warning: failed to decrypt contact for person id={id}");
+                        None
+                    }
                 }
             };
             let stance = match stance_s.as_str() {
@@ -1457,44 +1539,19 @@ impl PodDb {
 
         if pack.anonymous_mode && !contact_trim.is_empty() {
             return Err(
-                "100% Anonymous Mode does not accept phone numbers or email addresses".to_string(),
+                "Anonymous Mode does not accept phone numbers or email addresses".to_string(),
             );
         }
-        if pack.youth_mode
-            && !contact_trim.is_empty()
-            && contact_trim != "parent-consent-on-file"
-        {
+        if pack.youth_mode && !contact_trim.is_empty() {
             return Err(
-                "Youth Mode prohibits collecting minor phone/email at check-in without guardian consent on file"
-                    .to_string(),
+                "Youth Mode prohibits collecting any contact info at check-in".to_string(),
             );
         }
 
-        let safe_contact = if pack.anonymous_mode {
+        let safe_contact = if pack.anonymous_mode || pack.youth_mode {
             ""
         } else {
             contact_trim
-        };
-
-        let safe_handle = if pack.anonymous_mode {
-            // Always assign a server-generated random codename in Anonymous Mode
-            generate_anonymous_codename(random_u64())
-        } else if pack.youth_mode {
-            let h = handle.trim();
-            let has_email = h.contains('@');
-            let digit_count = h.chars().filter(|c| c.is_ascii_digit()).count();
-            if h.is_empty() || has_email || digit_count >= 7 {
-                generate_anonymous_codename(random_u64())
-            } else {
-                h.to_string()
-            }
-        } else {
-            let h = handle.trim();
-            if h.is_empty() {
-                generate_anonymous_codename(random_u64())
-            } else {
-                h.to_string()
-            }
         };
 
         let pid = uuid::Uuid::new_v4().to_string();
@@ -1505,6 +1562,17 @@ impl PodDb {
             serde_json::to_string(&stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
 
         self.with_tx(|tx| {
+            let safe_handle = if pack.anonymous_mode || pack.youth_mode {
+                // Always assign a unique server-generated codename in Anonymous or Youth Mode
+                unique_codename(tx)?
+            } else {
+                let h = handle.trim();
+                if h.is_empty() {
+                    unique_codename(tx)?
+                } else {
+                    h.to_string()
+                }
+            };
             tx.execute(
                 "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
                  VALUES (?1, ?2, ?3, 1, 'Self-QR', ?4, ?5, 0.0, 0)",
@@ -1871,6 +1939,7 @@ impl PodDb {
         let token_hash = sha256_bytes(token);
         let now_iso = Utc::now().to_rfc3339();
 
+        let pack = self.active_pack()?;
         let person_id = self.with_tx(|tx| {
             let updated = tx
                 .execute(
@@ -1883,10 +1952,16 @@ impl PodDb {
             }
 
             let pid = uuid::Uuid::new_v4().to_string();
-            let safe_handle = if handle.trim().is_empty() {
-                generate_anonymous_codename(random_u64())
+            let safe_handle = if pack.anonymous_mode || pack.youth_mode || handle.trim().is_empty()
+            {
+                unique_codename(tx)?
             } else {
                 handle.trim().to_string()
+            };
+            let safe_district = if pack.youth_mode {
+                "Youth Pod".to_string()
+            } else {
+                district.trim().to_string()
             };
             let enc = encrypt_field_aad(
                 &self.master_key,
@@ -1897,7 +1972,7 @@ impl PodDb {
             tx.execute(
                 "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
                  VALUES (?1, ?2, ?3, ?4, 'Signed-Invite', 'with_us', ?5, 0.0, 0)",
-                params![pid, safe_handle, enc, ring_u, district.trim()],
+                params![pid, safe_handle, enc, ring_u, safe_district],
             )
             .map_err(|e| e.to_string())?;
             tx.execute(
@@ -2077,8 +2152,13 @@ impl PodDb {
             let (id, title, enc, canary_slot, vars_json, hold, expires_at) =
                 row.map_err(|e| e.to_string())?;
             let aad = format!("ring3_briefs.body_enc|{id}");
-            let body_template = decrypt_field_aad(&self.master_key, &aad, &enc)
-                .map_err(|_| format!("Failed to decrypt Ring 3 brief {id}"))?;
+            let body_template = match decrypt_field_aad(&self.master_key, &aad, &enc) {
+                Ok(b) => b,
+                Err(_) => {
+                    eprintln!("[pod-server] warning: failed to decrypt ring3_brief id={id}");
+                    continue;
+                }
+            };
             let variants: Vec<String> = serde_json::from_str(&vars_json).unwrap_or_default();
             let brief = Ring3Brief {
                 id: id.clone(),
@@ -2115,10 +2195,13 @@ impl PodDb {
         Ok(out)
     }
 
+    /// Security-focused audit feed (excludes noisy public `qr_checkin` rows so strangers cannot bury steward events).
     pub fn list_audit_log(&self) -> rusqlite::Result<Vec<serde_json::Value>> {
         let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c.prepare(
-            "SELECT id, event_type, detail, created_at FROM audit_log ORDER BY id DESC LIMIT 25",
+            "SELECT id, event_type, detail, created_at FROM audit_log
+             WHERE event_type <> 'qr_checkin'
+             ORDER BY id DESC LIMIT 50",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(serde_json::json!({
@@ -2131,20 +2214,88 @@ impl PodDb {
         rows.collect()
     }
 
-    pub fn generate_split_key_shares(&self, actor_person_id: &str) -> Result<Vec<String>, String> {
-        let shares = split_master_key_2_of_3(&self.master_key);
-        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('KEY_SHARES_ISSUED', ?1, ?2)",
-            params![format!("actor={}", actor_person_id), Utc::now().to_rfc3339()],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(shares)
+    /// Issue exactly ONE recovery share (index 1, 2, or 3) ONCE to the authenticated Ring 4 steward.
+    pub fn issue_my_share(&self, steward_person_id: &str) -> Result<(u8, String), String> {
+        self.with_tx(|tx| {
+            let already: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM key_share_grants WHERE steward_person_id = ?1",
+                    params![steward_person_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if already > 0 {
+                return Err(
+                    "Your recovery share was already issued once; each steward receives only one share"
+                        .to_string(),
+                );
+            }
+
+            let next_x: u8 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(share_index), 0) + 1 FROM key_share_grants",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if next_x > 3 {
+                return Err("All 3 recovery shares have already been issued to stewards".to_string());
+            }
+
+            let existing_slopes: Option<String> = tx
+                .query_row(
+                    "SELECT slopes_enc FROM key_ceremony WHERE id = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+
+            let slopes: Zeroizing<[u8; 32]> = if let Some(enc) = existing_slopes {
+                let b64 = decrypt_field_aad(&self.master_key, "key_ceremony.slopes_enc|1", &enc)
+                    .map_err(|_| "Failed to decrypt key ceremony polynomial".to_string())?;
+                let raw = B64URL
+                    .decode(b64)
+                    .map_err(|_| "Corrupt key ceremony data".to_string())?;
+                let arr: [u8; 32] = raw
+                    .try_into()
+                    .map_err(|_| "Corrupt key ceremony length".to_string())?;
+                Zeroizing::new(arr)
+            } else {
+                let s = new_share_slopes();
+                let b64 = Zeroizing::new(B64URL.encode(*s));
+                let enc = encrypt_field_aad(&self.master_key, "key_ceremony.slopes_enc|1", &b64)
+                    .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO key_ceremony (id, slopes_enc, created_at) VALUES (1, ?1, ?2)",
+                    params![enc, Utc::now().to_rfc3339()],
+                )
+                .map_err(|e| e.to_string())?;
+                s
+            };
+
+            let share = share_for_index(&self.master_key, &slopes, next_x)
+                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO key_share_grants (steward_person_id, share_index, issued_at) VALUES (?1, ?2, ?3)",
+                params![steward_person_id, next_x, Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('KEY_SHARE_ISSUED', ?1, ?2)",
+                params![
+                    format!("steward={} share_index={}/3", steward_person_id, next_x),
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((next_x, share))
+        })
     }
 
-    /// Verify 2+ Shamir shares against this DB's stored `org_state.key_check`.
+    /// Verify 2+ Shamir shares against this DB's stored `org_state.key_check` (key zeroized on drop).
     pub fn verify_recovery_shares(&self, shares: &[String]) -> Result<bool, String> {
-        let recovered = recover_master_key(shares).map_err(|e| e.to_string())?;
+        let recovered = Zeroizing::new(recover_master_key(shares).map_err(|e| e.to_string())?);
         let kcv: Option<String> = {
             let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
             c.query_row(
@@ -2163,6 +2314,58 @@ impl PodDb {
             .map(|pt| pt == "kcv-v1")
             .unwrap_or(false);
         Ok(ok)
+    }
+
+    /// Offline recovery CLI helper: rebuild `master.key` (mode 0600) from 2+ shares after verifying `key_check`.
+    pub fn recover_key_file(
+        db_path: &Path,
+        key_path: &Path,
+        shares: &[String],
+    ) -> Result<(), String> {
+        if key_path.exists() {
+            return Err("master.key already exists; move it aside before recovering".to_string());
+        }
+        let recovered = Zeroizing::new(recover_master_key(shares).map_err(|e| e.to_string())?);
+        let conn = Connection::open_with_flags(
+            db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| e.to_string())?;
+        let kcv: Option<String> = conn
+            .query_row("SELECT key_check FROM org_state WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        let kcv = kcv
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Database has no key_check; cannot verify recovered key".to_string())?;
+        let ok = decrypt_field_aad(&recovered, "org_state.key_check|1", &kcv)
+            .map(|pt| pt == "kcv-v1")
+            .unwrap_or(false);
+        if !ok {
+            return Err("These shares do not match this database's key_check".to_string());
+        }
+        #[cfg(unix)]
+        let mut f = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(key_path)
+                .map_err(|e| e.to_string())?
+        };
+        #[cfg(not(unix))]
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(key_path)
+            .map_err(|e| e.to_string())?;
+        f.write_all(&*recovered).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     // ---------- Staging Areas & Walk Optimization ----------

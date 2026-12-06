@@ -464,6 +464,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
   <button class="active" data-tab="org-dash" id="orgDashTabBtn">Org Dashboard</button>
   <button data-tab="mobius">1. Möbius Board</button>
   <button data-tab="checkin">2. QR Check-In &amp; Rides</button>
+  <button data-tab="actions">2b. Petitions &amp; Shifts</button>
   <button data-tab="fence">3. On-the-Fence Queue</button>
   <button data-tab="maps">4. Interactive Map &amp; Walk Arrows</button>
   <button data-tab="speak">5. Speak-Up Teleprompter</button>
@@ -884,6 +885,71 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
           <div class="tele-text" id="teleDisplay">Tap "Load Into Teleprompter" to practice your testimony.</div>
           <button class="btn" id="iSpokeBtn" style="width:100%;">I Spoke! Log Public Testimony</button>
           <p id="spokeConfirm" class="small" style="color:#86efac;margin-top:8px;"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2B: ZERO-KNOWLEDGE PETITIONS, WRITE-TO-BOARD & EVENT SHIFTS -->
+  <section id="tab-actions" class="tab-pane">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Petitions &amp; Write to the Board</h2>
+        <p class="small">Zero data pooling. In Zero-Knowledge mode, your name &amp; contact are encrypted in your browser before upload.</p>
+        <div id="petitionsListBox" style="margin-top:10px;"></div>
+        <div id="createPetitionBox" class="card soft" style="margin-top:14px;display:none;">
+          <h3>Create Petition or Write-to-Board Page (Ring 3+)</h3>
+          <label class="lbl">Title</label>
+          <input id="petTitle" placeholder="e.g. Protect Clean Drinking Water in Elmont" />
+          <label class="lbl">Decision-Maker / Board</label>
+          <input id="petTarget" placeholder="e.g. Town of Hempstead Board" />
+          <label class="lbl">Board Public Comment Email (optional — enables Write-to-Board)</label>
+          <input id="petEmail" placeholder="e.g. clerk@town.example.gov" />
+          <label class="lbl">Demand / Suggested Own-Voice Prompt</label>
+          <textarea id="petDemand" rows="3" placeholder="Ask the board to schedule a public vote on…"></textarea>
+          <label class="lbl">Signature Goal</label>
+          <input id="petGoal" type="number" value="150" min="10" max="100000" />
+          <label style="display:flex;align-items:center;gap:8px;margin:6px 0;">
+            <input type="checkbox" id="petLetterMode" style="width:18px;height:18px;margin:0;" />
+            <span>Enable "Write to the Board" email handoff button</span>
+          </label>
+          <button class="btn" id="createPetitionBtn">Publish Petition</button>
+          <div id="petCreateMsg" class="small" style="margin-top:6px;"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Events, Volunteer Shifts &amp; Zero-PII Reminders</h2>
+        <p class="small">Pick a shift and grab a 1-click <code>.ics</code> calendar reminder (24h + 2h alarms baked in — works even in 100% Anonymous Mode).</p>
+        <div id="eventsListBox" style="margin-top:10px;"></div>
+        <div id="createEventBox" class="card soft" style="margin-top:14px;display:none;">
+          <h3>Create Event &amp; Volunteer Shifts (Ring 3+)</h3>
+          <label class="lbl">Event Title</label>
+          <input id="evTitle" placeholder="e.g. Saturday Neighborhood Canvass" />
+          <label class="lbl">Description</label>
+          <textarea id="evDesc" rows="2" placeholder="Knock doors &amp; invite neighbors to Tuesday's hearing."></textarea>
+          <label class="lbl">Date (YYYY-MM-DD)</label>
+          <input id="evDate" value="2026-12-19" />
+          <label class="lbl">Public Neighborhood</label>
+          <input id="evNeighborhood" placeholder="e.g. Elmont / North Valley Stream" />
+          <label class="lbl">Exact Address (redacted for Ring 1 in Youth/Anon Mode)</label>
+          <input id="evAddress" placeholder="e.g. 700 Hempstead Tpke" />
+          <label class="lbl">Shift 1 (Label / Start / End / Spots)</label>
+          <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:6px;">
+            <input id="sh1Label" value="Morning Canvass" />
+            <input id="sh1Start" value="10:00" />
+            <input id="sh1End" value="12:30" />
+            <input id="sh1Cap" type="number" value="12" min="1" />
+          </div>
+          <label class="lbl">Shift 2 (Optional — leave label blank to skip)</label>
+          <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:6px;">
+            <input id="sh2Label" value="Afternoon Phonebank" />
+            <input id="sh2Start" value="14:00" />
+            <input id="sh2End" value="16:00" />
+            <input id="sh2Cap" type="number" value="10" min="1" />
+          </div>
+          <button class="btn" id="createEventBtn" style="margin-top:8px;">Publish Event &amp; Shifts</button>
+          <div id="evCreateMsg" class="small" style="margin-top:6px;"></div>
         </div>
       </div>
     </div>
@@ -1429,6 +1495,7 @@ function renderAll() {
   }
 
   renderOrgDashboard(ringNum);
+  renderPetitionsAndEvents(ringNum);
   // Pulses
   document.getElementById('pulseRecentBox').innerHTML = (STATE.pulses || []).slice(0, 5).map(x => html`
     <div class="row-item">
@@ -1923,6 +1990,222 @@ document.getElementById('pulseBtn').addEventListener('click', async () => {
     rest_switch: document.getElementById('pRest').checked,
     need_backup: document.getElementById('pBackup').checked
   });
+  await loadState();
+});
+
+// ================= PHASE 1: PETITIONS, WRITE-TO-BOARD & MULTI-SHIFT EVENTS =================
+function renderPetitionsAndEvents(ringNum) {
+  const createPetBox = document.getElementById('createPetitionBox');
+  const createEvBox = document.getElementById('createEventBox');
+  if (createPetBox) createPetBox.style.display = ringNum >= 3 ? 'block' : 'none';
+  if (createEvBox) createEvBox.style.display = ringNum >= 3 ? 'block' : 'none';
+
+  const petList = document.getElementById('petitionsListBox');
+  const pets = (STATE && STATE.petitions) ? STATE.petitions : [];
+  if (petList) {
+    petList.innerHTML = '';
+    if (!pets.length) {
+      const p = document.createElement('p');
+      p.className = 'small';
+      p.textContent = 'No active petitions yet. Ring 3/4 organizers can publish one below.';
+      petList.appendChild(p);
+    } else {
+      for (const pet of pets) {
+        const pct = Math.min(100, Math.round(((pet.signature_count || 0) / Math.max(1, pet.goal_signatures || 100)) * 100));
+        const card = document.createElement('div');
+        card.className = 'card soft';
+        card.style.marginBottom = '10px';
+        card.innerHTML = html`
+          <strong>${pet.title}</strong>
+          <div class="small">Target: ${pet.target_name} &bull; <strong>${pet.signature_count} / ${pet.goal_signatures}</strong> signatures (${pct}%)</div>
+          <div style="height:8px;background:#e5dfd5;border-radius:999px;overflow:hidden;margin:6px 0;"><div style="height:100%;width:${pct}%;background:#166534;"></div></div>
+          <p class="small" style="margin:6px 0;">${pet.demand_body}</p>
+        `;
+        const btnRow = document.createElement('div');
+        btnRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;';
+
+        const signBtn = document.createElement('button');
+        signBtn.className = 'btn';
+        signBtn.textContent = 'Sign This Petition';
+        signBtn.addEventListener('click', async () => {
+          const anonOrYouth = !!(STATE.pack && (STATE.pack.anonymous_mode || STATE.pack.youth_mode));
+          const name = anonOrYouth ? '' : (prompt('Your Name (or leave blank for anonymous codename):') || '');
+          const zip = prompt('Your Neighborhood or ZIP:') || '';
+          const comment = prompt('Add 1 personal sentence in your own voice (optional):') || '';
+          const contact = anonOrYouth ? '' : (prompt('Optional email/phone for updates (leave blank for none):') || '');
+          let body = { display_name: name, zip_or_district: zip, comment_text: comment, contact };
+          if (STATE.zk && STATE.zk.org_pk && window.crypto && window.crypto.subtle) {
+            const sigId = crypto.randomUUID ? crypto.randomUUID() : ('sig-' + Date.now());
+            const env = await GrassrootsZK.seal(STATE.zk.org_pk, 'petition_sig.zk|' + sigId, JSON.stringify({ name, zip, comment, contact }));
+            body = { sig_id: sigId, display_name: '', zip_or_district: '', comment_text: '', contact: '', zk_envelope: env };
+          }
+          const res = await apiPost('/api/petitions/' + encodeURIComponent(pet.id) + '/sign', body);
+          if (res.error) alert(res.error);
+          else { alert(`Signed! Total signatures: ${res.total_signatures}`); await loadState(); }
+        });
+        btnRow.appendChild(signBtn);
+
+        if (pet.letter_mode && pet.target_email) {
+          const mailA = document.createElement('a');
+          mailA.className = 'btn sec';
+          mailA.style.textDecoration = 'none';
+          mailA.textContent = 'Write to the Board (Email)';
+          mailA.href = `mailto:${encodeURIComponent(pet.target_email)}?subject=${encodeURIComponent(pet.title)}&body=${encodeURIComponent(pet.demand_body + '\n\n[Add 1 sentence in your own words about why this matters to your block!]')}`;
+          btnRow.appendChild(mailA);
+        }
+
+        if (ringNum >= 3) {
+          const pktA = document.createElement('a');
+          pktA.className = 'btn soft';
+          pktA.style.textDecoration = 'none';
+          pktA.target = '_blank';
+          pktA.href = '/print/petition-packet/' + encodeURIComponent(pet.id);
+          pktA.textContent = 'Print Clerk Packet';
+          btnRow.appendChild(pktA);
+        }
+        card.appendChild(btnRow);
+        petList.appendChild(card);
+      }
+    }
+  }
+
+  const evList = document.getElementById('eventsListBox');
+  const events = (STATE && STATE.events) ? STATE.events : [];
+  if (evList) {
+    evList.innerHTML = '';
+    if (!events.length) {
+      const p = document.createElement('p');
+      p.className = 'small';
+      p.textContent = 'No upcoming events scheduled yet. Ring 3/4 organizers can publish one below.';
+      evList.appendChild(p);
+    } else {
+      for (const ev of events) {
+        const card = document.createElement('div');
+        card.className = 'card soft';
+        card.style.marginBottom = '10px';
+        card.innerHTML = html`
+          <strong>${ev.title}</strong>
+          <div class="small">${ev.event_date} &bull; ${ev.neighborhood} ${ev.exact_address ? '(' + ev.exact_address + ')' : ''}</div>
+          <p class="small" style="margin:6px 0;">${ev.description}</p>
+        `;
+        for (const sh of (ev.shifts || [])) {
+          const shRow = document.createElement('div');
+          shRow.style.cssText = 'display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding:6px 0;border-top:1px solid #e5dfd5;';
+          const info = document.createElement('span');
+          info.className = 'small';
+          info.innerHTML = html`<strong>${sh.label}</strong> (${sh.start_time}–${sh.end_time}) &bull; ${sh.spots_left}/${sh.capacity} spots left &bull; ${sh.attended_count} checked in`;
+          const actions = document.createElement('span');
+          actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
+
+          const rsvpBtn = document.createElement('button');
+          rsvpBtn.className = 'btn';
+          rsvpBtn.textContent = sh.spots_left > 0 ? 'RSVP Shift' : 'Full';
+          rsvpBtn.disabled = sh.spots_left <= 0;
+          rsvpBtn.addEventListener('click', async () => {
+            const anonOrYouth = !!(STATE.pack && (STATE.pack.anonymous_mode || STATE.pack.youth_mode));
+            const handle = anonOrYouth ? '' : (prompt('Your Name or Handle:') || '');
+            const contact = anonOrYouth ? '' : (prompt('Optional email/phone (leave blank for zero-PII .ics reminder only):') || '');
+            let body = { display_handle: handle, contact };
+            if (STATE.zk && STATE.zk.org_pk && window.crypto && window.crypto.subtle) {
+              const rsvpId = crypto.randomUUID ? crypto.randomUUID() : ('rsvp-' + Date.now());
+              const env = await GrassrootsZK.seal(STATE.zk.org_pk, 'shift_rsvp.zk|' + rsvpId, JSON.stringify({ handle, contact }));
+              body = { rsvp_id: rsvpId, display_handle: '', contact: '', zk_envelope: env };
+            }
+            const res = await apiPost('/api/shifts/' + encodeURIComponent(sh.id) + '/rsvp', body);
+            if (res.error) alert(res.error);
+            else { alert('RSVP confirmed! Tap "Add Reminder (.ics)" for 24h & 2h device alarms.'); await loadState(); }
+          });
+
+          const icsA = document.createElement('a');
+          icsA.className = 'btn soft';
+          icsA.style.textDecoration = 'none';
+          icsA.href = sh.ics_url;
+          icsA.textContent = 'Add Reminder (.ics)';
+
+          actions.appendChild(rsvpBtn);
+          actions.appendChild(icsA);
+          shRow.appendChild(info);
+          shRow.appendChild(actions);
+          card.appendChild(shRow);
+
+          if (ringNum >= 2 && sh.rsvps && sh.rsvps.length) {
+            const rosterDiv = document.createElement('div');
+            rosterDiv.className = 'small';
+            rosterDiv.style.paddingLeft = '10px';
+            for (const r of sh.rsvps) {
+              const line = document.createElement('div');
+              line.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:2px 0;';
+              const lbl = document.createElement('span');
+              lbl.textContent = `${r.display_handle} — ${r.attended ? 'Attended' : 'RSVPed'}`;
+              line.appendChild(lbl);
+              if (!r.attended) {
+                const checkBtn = document.createElement('button');
+                checkBtn.className = 'btn soft';
+                checkBtn.style.padding = '2px 8px';
+                checkBtn.textContent = 'Mark Attended';
+                checkBtn.addEventListener('click', async () => {
+                  await apiPost('/api/shifts/rsvps/' + encodeURIComponent(r.id) + '/attend', {});
+                  await loadState();
+                });
+                line.appendChild(checkBtn);
+              }
+              rosterDiv.appendChild(line);
+            }
+            card.appendChild(rosterDiv);
+          }
+        }
+        evList.appendChild(card);
+      }
+    }
+  }
+}
+
+document.getElementById('createPetitionBtn').addEventListener('click', async () => {
+  const res = await apiPost('/api/petitions', {
+    title: document.getElementById('petTitle').value.trim(),
+    target_name: document.getElementById('petTarget').value.trim() || 'Local Board',
+    target_email: document.getElementById('petEmail').value.trim(),
+    demand_body: document.getElementById('petDemand').value.trim(),
+    goal_signatures: parseInt(document.getElementById('petGoal').value, 10) || 100,
+    letter_mode: document.getElementById('petLetterMode').checked
+  });
+  const msg = document.getElementById('petCreateMsg');
+  if (res.error) { msg.textContent = res.error; return; }
+  msg.textContent = 'Petition published!';
+  document.getElementById('petTitle').value = '';
+  document.getElementById('petDemand').value = '';
+  await loadState();
+});
+
+document.getElementById('createEventBtn').addEventListener('click', async () => {
+  const shifts = [{
+    label: document.getElementById('sh1Label').value.trim() || 'Main Shift',
+    start_time: document.getElementById('sh1Start').value.trim() || '10:00',
+    end_time: document.getElementById('sh1End').value.trim() || '12:00',
+    capacity: parseInt(document.getElementById('sh1Cap').value, 10) || 15
+  }];
+  const sh2 = document.getElementById('sh2Label').value.trim();
+  if (sh2) {
+    shifts.push({
+      label: sh2,
+      start_time: document.getElementById('sh2Start').value.trim() || '14:00',
+      end_time: document.getElementById('sh2End').value.trim() || '16:00',
+      capacity: parseInt(document.getElementById('sh2Cap').value, 10) || 15
+    });
+  }
+  const res = await apiPost('/api/events', {
+    title: document.getElementById('evTitle').value.trim(),
+    description: document.getElementById('evDesc').value.trim(),
+    event_date: document.getElementById('evDate').value.trim(),
+    neighborhood: document.getElementById('evNeighborhood').value.trim(),
+    exact_address: document.getElementById('evAddress').value.trim(),
+    shifts
+  });
+  const msg = document.getElementById('evCreateMsg');
+  if (res.error) { msg.textContent = res.error; return; }
+  msg.textContent = 'Event & shifts published!';
+  document.getElementById('evTitle').value = '';
+  document.getElementById('evDesc').value = '';
   await loadState();
 });
 

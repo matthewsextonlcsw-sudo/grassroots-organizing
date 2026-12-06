@@ -530,6 +530,56 @@ impl PodDb {
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 used INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS petitions (
+                id TEXT PRIMARY KEY,
+                slug TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                target_name TEXT NOT NULL,
+                target_email TEXT NOT NULL DEFAULT '',
+                demand_body TEXT NOT NULL,
+                goal_signatures INTEGER NOT NULL DEFAULT 100,
+                letter_mode INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS petition_signatures (
+                id TEXT PRIMARY KEY,
+                petition_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                zip_or_district TEXT NOT NULL,
+                comment_text TEXT NOT NULL DEFAULT '',
+                contact_enc TEXT NOT NULL DEFAULT '',
+                zk_envelope TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS events (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                event_date TEXT NOT NULL,
+                neighborhood TEXT NOT NULL,
+                exact_address TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS event_shifts (
+                id TEXT PRIMARY KEY,
+                event_id TEXT NOT NULL,
+                label TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                capacity INTEGER NOT NULL DEFAULT 15
+            );
+            CREATE TABLE IF NOT EXISTS shift_rsvps (
+                id TEXT PRIMARY KEY,
+                shift_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                display_handle TEXT NOT NULL,
+                contact_enc TEXT NOT NULL DEFAULT '',
+                zk_envelope TEXT,
+                attended INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
             );",
         )?;
         let _ = c.execute(
@@ -3092,7 +3142,9 @@ impl PodDb {
             "staging_areas": staging_areas,
             "pods": pods,
             "leader_huddle": leader_huddle,
-            "pulses": pulses
+            "pulses": pulses,
+            "petitions": self.list_petitions(true).unwrap_or_default(),
+            "events": self.list_events(true).unwrap_or_default()
         }))
     }
 
@@ -3197,5 +3249,633 @@ impl PodDb {
             .map_err(|e| e.to_string())?;
             Ok(inserted)
         })
+    }
+
+    // ---------- Phase 1: Zero-Knowledge Petitions, Write-to-Board, Events, Shifts & .ics ----------
+
+    pub fn create_petition(
+        &self,
+        title: &str,
+        target_name: &str,
+        target_email: &str,
+        demand_body: &str,
+        goal_signatures: u32,
+        letter_mode: bool,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let pack = self.active_pack()?;
+        validate_c3_text_nonpartisan(pack.org_mode, title).map_err(|e| e.to_string())?;
+        validate_c3_text_nonpartisan(pack.org_mode, demand_body).map_err(|e| e.to_string())?;
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let slug_base: String = title
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|s| !s.is_empty())
+            .take(5)
+            .collect::<Vec<_>>()
+            .join("-");
+        let slug = format!(
+            "{}-{}",
+            if slug_base.is_empty() { "petition" } else { &slug_base },
+            &id[..6]
+        );
+        let goal = goal_signatures.clamp(10, 100_000);
+        let now = Utc::now().to_rfc3339();
+
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO petitions (id, slug, title, target_name, target_email, demand_body, goal_signatures, letter_mode, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'active', ?9)",
+                params![
+                    id,
+                    slug,
+                    title.trim(),
+                    target_name.trim(),
+                    target_email.trim(),
+                    demand_body.trim(),
+                    goal,
+                    letter_mode as i32,
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('PETITION_CREATED', ?1, ?2)",
+                params![format!("actor={actor_id} petition_id={id} letter_mode={letter_mode}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": id,
+                "slug": slug,
+                "title": title.trim(),
+                "target_name": target_name.trim(),
+                "target_email": target_email.trim(),
+                "demand_body": demand_body.trim(),
+                "goal_signatures": goal,
+                "letter_mode": letter_mode,
+                "signature_count": 0,
+                "status": "active",
+                "created_at": now
+            }))
+        })
+    }
+
+    pub fn sign_petition(
+        &self,
+        petition_id: &str,
+        explicit_sig_id: Option<&str>,
+        display_name: &str,
+        zip_or_district: &str,
+        comment_text: &str,
+        contact: &str,
+        zk_envelope: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let pack = self.active_pack()?;
+        let has_org_pk = self.zk_org_pk()?.is_some();
+
+        if (pack.anonymous_mode || pack.youth_mode) && !contact.trim().is_empty() {
+            return Err(
+                "Anonymous/Youth Mode refuses collecting phone numbers or email addresses on petitions"
+                    .to_string(),
+            );
+        }
+
+        let sig_id = explicit_sig_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let now = Utc::now().to_rfc3339();
+
+        let (stored_name, stored_zip, stored_comment, contact_enc, stored_zk) =
+            if let Some(env) = zk_envelope {
+                if !is_valid_zk_envelope_format(env) {
+                    return Err("Invalid v3 zk_envelope format".to_string());
+                }
+                let safe_name = if pack.anonymous_mode || pack.youth_mode {
+                    generate_anonymous_codename(random_u64())
+                } else {
+                    "[ZK-ENCRYPTED]".to_string()
+                };
+                (
+                    safe_name,
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    Some(env.to_string()),
+                )
+            } else {
+                if self.zk_mode && has_org_pk {
+                    return Err(
+                        "Zero-Knowledge mode requires client-encrypted zk_envelope to sign petitions"
+                            .to_string(),
+                    );
+                }
+                let safe_name = if pack.anonymous_mode || pack.youth_mode || display_name.trim().is_empty() {
+                    generate_anonymous_codename(random_u64())
+                } else {
+                    display_name.trim().to_string()
+                };
+                let safe_contact = if pack.anonymous_mode || pack.youth_mode {
+                    ""
+                } else {
+                    contact.trim()
+                };
+                let enc = if safe_contact.is_empty() {
+                    String::new()
+                } else {
+                    encrypt_field_aad(
+                        &self.master_key,
+                        &format!("petition_signatures.contact_enc|{sig_id}"),
+                        safe_contact,
+                    )
+                    .map_err(|e| e.to_string())?
+                };
+                (
+                    safe_name,
+                    zip_or_district.trim().to_string(),
+                    comment_text.trim().to_string(),
+                    enc,
+                    None,
+                )
+            };
+
+        self.with_tx(|tx| {
+            let exists: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM petitions WHERE id = ?1 AND status = 'active'",
+                    params![petition_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if exists == 0 {
+                return Err("Active petition not found".to_string());
+            }
+            tx.execute(
+                "INSERT INTO petition_signatures (id, petition_id, display_name, zip_or_district, comment_text, contact_enc, zk_envelope, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    sig_id,
+                    petition_id,
+                    stored_name,
+                    stored_zip,
+                    stored_comment,
+                    contact_enc,
+                    stored_zk,
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let total: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM petition_signatures WHERE petition_id = ?1",
+                    params![petition_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": sig_id,
+                "petition_id": petition_id,
+                "display_name": stored_name,
+                "total_signatures": total
+            }))
+        })
+    }
+
+    pub fn list_petitions(&self, include_signatures: bool) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT p.id, p.slug, p.title, p.target_name, p.target_email, p.demand_body, p.goal_signatures, p.letter_mode, p.status, p.created_at,
+                        (SELECT COUNT(*) FROM petition_signatures s WHERE s.petition_id = p.id)
+                 FROM petitions p ORDER BY p.created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, u32>(6)?,
+                    r.get::<_, i32>(7)? != 0,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, i64>(10)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, slug, title, target_name, target_email, demand_body, goal, letter_mode, status, created_at, sig_count) =
+                row.map_err(|e| e.to_string())?;
+            let sigs = if include_signatures {
+                let mut s_stmt = c
+                    .prepare(
+                        "SELECT id, display_name, zip_or_district, comment_text, zk_envelope, created_at
+                         FROM petition_signatures WHERE petition_id = ?1 ORDER BY created_at DESC LIMIT 200",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let s_rows = s_stmt
+                    .query_map(params![id], |sr| {
+                        Ok(serde_json::json!({
+                            "id": sr.get::<_, String>(0)?,
+                            "display_name": sr.get::<_, String>(1)?,
+                            "zip_or_district": sr.get::<_, String>(2)?,
+                            "comment_text": sr.get::<_, String>(3)?,
+                            "zk_envelope": sr.get::<_, Option<String>>(4)?,
+                            "created_at": sr.get::<_, String>(5)?
+                        }))
+                    })
+                    .map_err(|e| e.to_string())?;
+                s_rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+            } else {
+                vec![]
+            };
+            out.push(serde_json::json!({
+                "id": id,
+                "slug": slug,
+                "title": title,
+                "target_name": target_name,
+                "target_email": target_email,
+                "demand_body": demand_body,
+                "goal_signatures": goal,
+                "letter_mode": letter_mode,
+                "status": status,
+                "created_at": created_at,
+                "signature_count": sig_count,
+                "signatures": sigs
+            }));
+        }
+        Ok(out)
+    }
+
+    pub fn create_event_with_shifts(
+        &self,
+        title: &str,
+        description: &str,
+        event_date: &str,
+        neighborhood: &str,
+        exact_address: &str,
+        shifts: &[(String, String, String, u32)],
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let pack = self.active_pack()?;
+        validate_c3_text_nonpartisan(pack.org_mode, title).map_err(|e| e.to_string())?;
+        validate_c3_text_nonpartisan(pack.org_mode, description).map_err(|e| e.to_string())?;
+        if chrono::NaiveDate::parse_from_str(event_date.trim(), "%Y-%m-%d").is_err() {
+            return Err("Invalid event_date (expected YYYY-MM-DD)".to_string());
+        }
+        if shifts.is_empty() {
+            return Err("Event must include at least one shift".to_string());
+        }
+
+        let event_id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO events (id, title, description, event_date, neighborhood, exact_address, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7)",
+                params![
+                    event_id,
+                    title.trim(),
+                    description.trim(),
+                    event_date.trim(),
+                    neighborhood.trim(),
+                    exact_address.trim(),
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+
+            let mut shift_out = Vec::new();
+            for (label, start_t, end_t, cap) in shifts {
+                let sid = uuid::Uuid::new_v4().to_string();
+                let safe_cap = (*cap).clamp(1, 5000);
+                tx.execute(
+                    "INSERT INTO event_shifts (id, event_id, label, start_time, end_time, capacity)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![sid, event_id, label.trim(), start_t.trim(), end_t.trim(), safe_cap],
+                )
+                .map_err(|e| e.to_string())?;
+                shift_out.push(serde_json::json!({
+                    "id": sid,
+                    "event_id": event_id,
+                    "label": label.trim(),
+                    "start_time": start_t.trim(),
+                    "end_time": end_t.trim(),
+                    "capacity": safe_cap,
+                    "rsvp_count": 0,
+                    "attended_count": 0,
+                    "spots_left": safe_cap,
+                    "ics_url": format!("/api/shifts/{sid}/ics")
+                }));
+            }
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('EVENT_CREATED', ?1, ?2)",
+                params![format!("actor={actor_id} event_id={event_id} shifts={}", shifts.len()), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": event_id,
+                "title": title.trim(),
+                "description": description.trim(),
+                "event_date": event_date.trim(),
+                "neighborhood": neighborhood.trim(),
+                "exact_address": exact_address.trim(),
+                "shifts": shift_out,
+                "created_at": now
+            }))
+        })
+    }
+
+    pub fn rsvp_for_shift(
+        &self,
+        shift_id: &str,
+        explicit_rsvp_id: Option<&str>,
+        display_handle: &str,
+        contact: &str,
+        zk_envelope: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let pack = self.active_pack()?;
+        let has_org_pk = self.zk_org_pk()?.is_some();
+
+        if (pack.anonymous_mode || pack.youth_mode) && !contact.trim().is_empty() {
+            return Err(
+                "Anonymous/Youth Mode refuses collecting phone numbers or email addresses on shift RSVPs"
+                    .to_string(),
+            );
+        }
+
+        let rsvp_id = explicit_rsvp_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let now = Utc::now().to_rfc3339();
+
+        let (stored_handle, contact_enc, stored_zk) = if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope format".to_string());
+            }
+            let safe_h = if pack.anonymous_mode || pack.youth_mode {
+                generate_anonymous_codename(random_u64())
+            } else {
+                "[ZK-ENCRYPTED]".to_string()
+            };
+            (safe_h, String::new(), Some(env.to_string()))
+        } else {
+            if self.zk_mode && has_org_pk {
+                return Err(
+                    "Zero-Knowledge mode requires client-encrypted zk_envelope for shift RSVPs"
+                        .to_string(),
+                );
+            }
+            let safe_h = if pack.anonymous_mode || pack.youth_mode || display_handle.trim().is_empty() {
+                generate_anonymous_codename(random_u64())
+            } else {
+                display_handle.trim().to_string()
+            };
+            let safe_contact = if pack.anonymous_mode || pack.youth_mode {
+                ""
+            } else {
+                contact.trim()
+            };
+            let enc = if safe_contact.is_empty() {
+                String::new()
+            } else {
+                encrypt_field_aad(
+                    &self.master_key,
+                    &format!("shift_rsvps.contact_enc|{rsvp_id}"),
+                    safe_contact,
+                )
+                .map_err(|e| e.to_string())?
+            };
+            (safe_h, enc, None)
+        };
+
+        self.with_tx(|tx| {
+            let shift_row: Option<(String, u32)> = tx
+                .query_row(
+                    "SELECT event_id, capacity FROM event_shifts WHERE id = ?1",
+                    params![shift_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((event_id, capacity)) = shift_row else {
+                return Err("Shift not found".to_string());
+            };
+            let current_count: u32 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1",
+                    params![shift_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if current_count >= capacity {
+                return Err("This volunteer shift is already full".to_string());
+            }
+            tx.execute(
+                "INSERT INTO shift_rsvps (id, shift_id, event_id, display_handle, contact_enc, zk_envelope, attended, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+                params![rsvp_id, shift_id, event_id, stored_handle, contact_enc, stored_zk, now],
+            )
+            .map_err(|e| e.to_string())?;
+            let spots_left = capacity.saturating_sub(current_count + 1);
+            Ok(serde_json::json!({
+                "id": rsvp_id,
+                "shift_id": shift_id,
+                "event_id": event_id,
+                "display_handle": stored_handle,
+                "spots_left": spots_left,
+                "ics_url": format!("/api/shifts/{shift_id}/ics")
+            }))
+        })
+    }
+
+    pub fn mark_shift_rsvp_attended(&self, rsvp_id: &str) -> Result<(), String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let updated = c
+            .execute(
+                "UPDATE shift_rsvps SET attended = 1 WHERE id = ?1",
+                params![rsvp_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if updated == 0 {
+            return Err("Shift RSVP not found".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn list_events(&self, include_roster: bool) -> Result<Vec<serde_json::Value>, String> {
+        let pack = self.active_pack()?;
+        let redact_addr = !include_roster && (pack.anonymous_mode || pack.youth_mode);
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut e_stmt = c
+            .prepare(
+                "SELECT id, title, description, event_date, neighborhood, exact_address, status, created_at
+                 FROM events ORDER BY event_date ASC, created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let events: Vec<(String, String, String, String, String, String, String, String)> = e_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+
+        let mut out = Vec::new();
+        for (id, title, description, event_date, neighborhood, exact_address, status, created_at) in events {
+            let mut s_stmt = c
+                .prepare(
+                    "SELECT id, label, start_time, end_time, capacity FROM event_shifts WHERE event_id = ?1 ORDER BY start_time ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let shift_rows: Vec<(String, String, String, String, u32)> = s_stmt
+                .query_map(params![id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+
+            let mut shifts_json = Vec::new();
+            for (sid, label, start_t, end_t, cap) in shift_rows {
+                let rsvp_count: u32 = c
+                    .query_row(
+                        "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1",
+                        params![sid],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                let attended_count: u32 = c
+                    .query_row(
+                        "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1 AND attended = 1",
+                        params![sid],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                let rsvps = if include_roster {
+                    let mut r_stmt = c
+                        .prepare(
+                            "SELECT id, display_handle, attended, zk_envelope, created_at FROM shift_rsvps WHERE shift_id = ?1 ORDER BY created_at ASC",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let rr = r_stmt
+                        .query_map(params![sid], |r| {
+                            Ok(serde_json::json!({
+                                "id": r.get::<_, String>(0)?,
+                                "display_handle": r.get::<_, String>(1)?,
+                                "attended": r.get::<_, i32>(2)? != 0,
+                                "zk_envelope": r.get::<_, Option<String>>(3)?,
+                                "created_at": r.get::<_, String>(4)?
+                            }))
+                        })
+                        .map_err(|e| e.to_string())?;
+                    rr.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+                } else {
+                    vec![]
+                };
+                shifts_json.push(serde_json::json!({
+                    "id": sid,
+                    "label": label,
+                    "start_time": start_t,
+                    "end_time": end_t,
+                    "capacity": cap,
+                    "rsvp_count": rsvp_count,
+                    "attended_count": attended_count,
+                    "spots_left": cap.saturating_sub(rsvp_count),
+                    "ics_url": format!("/api/shifts/{sid}/ics"),
+                    "rsvps": rsvps
+                }));
+            }
+            out.push(serde_json::json!({
+                "id": id,
+                "title": title,
+                "description": description,
+                "event_date": event_date,
+                "neighborhood": neighborhood,
+                "exact_address": if redact_addr { "[Sign in / RSVP for exact location]".to_string() } else { exact_address },
+                "status": status,
+                "created_at": created_at,
+                "shifts": shifts_json
+            }));
+        }
+        Ok(out)
+    }
+
+    /// Generate a Zero-PII RFC 5545 `.ics` calendar file with built-in 24h & 2h VALARM reminders.
+    pub fn build_shift_ics(&self, shift_id: &str) -> Result<(String, String), String> {
+        let pack = self.active_pack()?;
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let row: Option<(String, String, String, String, String, String, String, String)> = c
+            .query_row(
+                "SELECT e.title, e.description, e.event_date, e.neighborhood, e.exact_address, s.label, s.start_time, s.end_time
+                 FROM event_shifts s
+                 JOIN events e ON e.id = s.event_id
+                 WHERE s.id = ?1",
+                params![shift_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((title, desc, date_str, neighborhood, exact_addr, label, start_t, end_t)) = row
+        else {
+            return Err("Shift not found".to_string());
+        };
+        let d_clean = date_str.replace('-', "");
+        let fmt_time = |t: &str| -> String {
+            let digits: String = t.chars().filter(|ch| ch.is_ascii_digit()).collect();
+            if digits.len() >= 4 {
+                format!("{}00", &digits[..4])
+            } else {
+                "100000".to_string()
+            }
+        };
+        let dt_start = format!("{d_clean}T{}", fmt_time(&start_t));
+        let dt_end = format!("{d_clean}T{}", fmt_time(&end_t));
+        let dt_stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let location = if pack.anonymous_mode || pack.youth_mode || exact_addr.trim().is_empty() {
+            neighborhood
+        } else {
+            format!("{neighborhood} — {exact_addr}")
+        };
+        let esc_ics = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace(',', "\\,").replace(';', "\\;");
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//GrassrootsOrganizing//ZeroPII//EN\r\nBEGIN:VEVENT\r\nUID:{shift_id}@grassrootsorganizing.local\r\nDTSTAMP:{dt_stamp}\r\nDTSTART:{dt_start}\r\nDTEND:{dt_end}\r\nSUMMARY:{summary}\r\nDESCRIPTION:{desc}\r\nLOCATION:{loc}\r\nBEGIN:VALARM\r\nTRIGGER:-P1D\r\nACTION:DISPLAY\r\nDESCRIPTION:24-hour reminder: {summary}\r\nEND:VALARM\r\nBEGIN:VALARM\r\nTRIGGER:-PT2H\r\nACTION:DISPLAY\r\nDESCRIPTION:2-hour reminder: {summary}\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            summary = esc_ics(&format!("{title} — {label}")),
+            desc = esc_ics(&desc),
+            loc = esc_ics(&location),
+        );
+        Ok((format!("shift-{shift_id}.ics"), ics))
     }
 }

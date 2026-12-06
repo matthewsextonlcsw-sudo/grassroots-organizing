@@ -413,6 +413,61 @@ pub fn render_impact_report_html(pack: &LocalPack, metrics: &ImpactMetrics) -> S
     )
 }
 
+/// Single row in a printable Clerk Petition Signature Packet.
+pub struct PetitionPacketRow {
+    pub display_name: String,
+    pub zip_or_district: String,
+    pub comment_text: String,
+    pub signed_at: String,
+}
+
+/// Renders a clean, printable Clerk Signature Packet for handing directly to a public board or town clerk.
+pub fn render_petition_packet_html(
+    pack: &LocalPack,
+    title: &str,
+    target_name: &str,
+    demand_body: &str,
+    total_signatures: usize,
+    rows: &[PetitionPacketRow],
+) -> String {
+    let mut trs = String::new();
+    for (idx, r) in rows.iter().enumerate() {
+        trs.push_str(&format!(
+            "<tr><td>{}</td><td><strong>{}</strong></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            idx + 1,
+            esc(&r.display_name),
+            esc(&r.zip_or_district),
+            esc(&r.comment_text),
+            esc(&r.signed_at),
+        ));
+    }
+    if trs.is_empty() {
+        trs.push_str("<tr><td colspan=\"5\">No signatures recorded yet.</td></tr>");
+    }
+    format!(
+        r##"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Petition Packet — {title}</title>{css}</head><body>
+{bar}
+<h1>Community Petition Packet: {title}</h1>
+<p style="margin:0 0 10px;color:#57534e;">Delivered by <strong>{org}</strong> ({place}) &bull; Target: <strong>{target}</strong> &bull; Total Signatures: <strong>{total}</strong></p>
+<div class="box"><strong>Petition Demand:</strong><p style="margin:6px 0 0;">{demand}</p></div>
+<table style="margin-top:14px;">
+  <tr><th>#</th><th>Signer / Codename</th><th>Neighborhood / ZIP</th><th>Personal Note</th><th>Date</th></tr>
+  {trs}
+</table>
+<div class="warn" style="margin-top:14px;"><strong>Privacy Notice:</strong> Contact details (email/phone) are never printed on public Clerk packets. Zero data was pooled or shared with any outside platform.</div>
+</body></html>"##,
+        css = PRINT_CSS,
+        bar = toolbar_html("Clerk Petition Signature Packet"),
+        title = esc(title),
+        org = esc(&pack.name),
+        place = esc(&pack.place),
+        target = esc(target_name),
+        total = total_signatures,
+        demand = esc(demand_body),
+        trs = trs,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

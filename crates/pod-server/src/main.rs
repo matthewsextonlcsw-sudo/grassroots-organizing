@@ -31,7 +31,7 @@ use core_domain::{
 use db::{AuthSession, PodDb};
 use pdf_kit::{
     render_action_sheet_html, render_bilingual_qr_flyer_html, render_impact_report_html,
-    render_walk_map_sheet_html, ImpactMetrics,
+    render_petition_packet_html, render_walk_map_sheet_html, ImpactMetrics, PetitionPacketRow,
 };
 use serde::{Deserialize, Serialize};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -378,6 +378,13 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
         .route("/api/zk/device-key", post(zk_register_device_key))
         .route("/api/zk/wrap-for-member", post(zk_wrap_for_member))
         .route("/api/zk/my-wrap", get(zk_my_wrap))
+        .route("/api/petitions", post(create_petition))
+        .route("/api/petitions/:id/sign", post(sign_petition))
+        .route("/api/events", post(create_event))
+        .route("/api/shifts/:shift_id/rsvp", post(rsvp_shift))
+        .route("/api/shifts/rsvps/:rsvp_id/attend", post(attend_shift_rsvp))
+        .route("/api/shifts/:shift_id/ics", get(download_shift_ics))
+        .route("/print/petition-packet/:id", get(print_petition_packet))
         .route("/api/backup/split-key", post(issue_my_share))
         .route("/api/backup/my-share", post(issue_my_share))
         .route("/api/backup/recover-verify", post(verify_recovery_backup))
@@ -641,7 +648,9 @@ async fn get_state(
             "leader_huddle": [],
             "pulses": [],
             "ring3_briefs": [],
-            "audit_log": []
+            "audit_log": [],
+            "petitions": state.db.list_petitions(false).map_err(AppError::Internal)?,
+            "events": state.db.list_events(false).map_err(AppError::Internal)?
         })));
     }
 
@@ -811,7 +820,9 @@ async fn get_state(
         "leader_huddle": leader_huddle,
         "pulses": pulses,
         "ring3_briefs": briefs,
-        "audit_log": audit
+        "audit_log": audit,
+        "petitions": state.db.list_petitions(ring >= 3).map_err(AppError::Internal)?,
+        "events": state.db.list_events(ring >= 2).map_err(AppError::Internal)?
     })))
 }
 
@@ -1853,6 +1864,266 @@ async fn zk_my_wrap(
         .get_my_zk_wrap(&s.person_id)
         .map_err(AppError::Internal)?;
     Ok(Json(payload))
+}
+
+// ---------- Phase 1: Petitions, Write-to-Board, Events, Shifts & Zero-PII .ics ----------
+
+#[derive(Deserialize)]
+struct CreatePetitionReq {
+    title: String,
+    target_name: String,
+    #[serde(default)]
+    target_email: String,
+    demand_body: String,
+    #[serde(default = "default_goal")]
+    goal_signatures: u32,
+    #[serde(default)]
+    letter_mode: bool,
+}
+
+fn default_goal() -> u32 {
+    100
+}
+
+async fn create_petition(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<CreatePetitionReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if req.title.trim().is_empty() || req.demand_body.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "Petition title and demand cannot be empty".into(),
+        ));
+    }
+    validate_len("title", &req.title, 160)?;
+    validate_len("target_name", &req.target_name, 140)?;
+    validate_len("target_email", &req.target_email, 140)?;
+    validate_len("demand_body", &req.demand_body, 2000)?;
+    let pet = state
+        .db
+        .create_petition(
+            &req.title,
+            &req.target_name,
+            &req.target_email,
+            &req.demand_body,
+            req.goal_signatures,
+            req.letter_mode,
+            &s.person_id,
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(pet))
+}
+
+#[derive(Deserialize)]
+struct SignPetitionReq {
+    #[serde(default)]
+    sig_id: Option<String>,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    zip_or_district: String,
+    #[serde(default)]
+    comment_text: String,
+    #[serde(default)]
+    contact: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
+}
+
+async fn sign_petition(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    AxumPath(petition_id): AxumPath<String>,
+    Json(req): Json<SignPetitionReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let client = client_key_from_headers(&headers);
+    state.check_rate_limit("petition_sign", &client, 30)?;
+    validate_len("display_name", &req.display_name, 80)?;
+    validate_len("zip_or_district", &req.zip_or_district, 64)?;
+    validate_len("comment_text", &req.comment_text, 1000)?;
+    validate_len("contact", &req.contact, 120)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 4096)?;
+    }
+    let out = state
+        .db
+        .sign_petition(
+            &petition_id,
+            req.sig_id.as_deref(),
+            &req.display_name,
+            &req.zip_or_district,
+            &req.comment_text,
+            &req.contact,
+            req.zk_envelope.as_deref(),
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+async fn print_petition_packet(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
+    AxumPath(petition_id): AxumPath<String>,
+) -> Result<Html<String>, AppError> {
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    let pets = state.db.list_petitions(true).map_err(AppError::Internal)?;
+    let Some(pet) = pets.into_iter().find(|p| p["id"] == petition_id) else {
+        return Err(AppError::NotFound("Petition not found"));
+    };
+    let rows: Vec<PetitionPacketRow> = pet["signatures"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|s| PetitionPacketRow {
+                    display_name: s["display_name"].as_str().unwrap_or("Supporter").to_string(),
+                    zip_or_district: s["zip_or_district"].as_str().unwrap_or("").to_string(),
+                    comment_text: s["comment_text"].as_str().unwrap_or("").to_string(),
+                    signed_at: s["created_at"]
+                        .as_str()
+                        .unwrap_or("")
+                        .chars()
+                        .take(10)
+                        .collect(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let total = pet["signature_count"].as_u64().unwrap_or(rows.len() as u64) as usize;
+    Ok(Html(render_petition_packet_html(
+        &pack,
+        pet["title"].as_str().unwrap_or("Petition"),
+        pet["target_name"].as_str().unwrap_or("Decision Board"),
+        pet["demand_body"].as_str().unwrap_or(""),
+        total,
+        &rows,
+    )))
+}
+
+#[derive(Deserialize)]
+struct ShiftInput {
+    label: String,
+    start_time: String,
+    end_time: String,
+    #[serde(default = "default_shift_cap")]
+    capacity: u32,
+}
+
+fn default_shift_cap() -> u32 {
+    15
+}
+
+#[derive(Deserialize)]
+struct CreateEventReq {
+    title: String,
+    #[serde(default)]
+    description: String,
+    event_date: String,
+    neighborhood: String,
+    #[serde(default)]
+    exact_address: String,
+    shifts: Vec<ShiftInput>,
+}
+
+async fn create_event(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<CreateEventReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if req.title.trim().is_empty() {
+        return Err(AppError::BadRequest("Event title cannot be empty".into()));
+    }
+    validate_len("title", &req.title, 160)?;
+    validate_len("description", &req.description, 1500)?;
+    validate_len("neighborhood", &req.neighborhood, 120)?;
+    validate_len("exact_address", &req.exact_address, 200)?;
+    let shifts: Vec<(String, String, String, u32)> = req
+        .shifts
+        .into_iter()
+        .take(12)
+        .map(|sh| (sh.label, sh.start_time, sh.end_time, sh.capacity))
+        .collect();
+    let ev = state
+        .db
+        .create_event_with_shifts(
+            &req.title,
+            &req.description,
+            &req.event_date,
+            &req.neighborhood,
+            &req.exact_address,
+            &shifts,
+            &s.person_id,
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(ev))
+}
+
+#[derive(Deserialize)]
+struct ShiftRsvpReq {
+    #[serde(default)]
+    rsvp_id: Option<String>,
+    #[serde(default)]
+    display_handle: String,
+    #[serde(default)]
+    contact: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
+}
+
+async fn rsvp_shift(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    AxumPath(shift_id): AxumPath<String>,
+    Json(req): Json<ShiftRsvpReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let client = client_key_from_headers(&headers);
+    state.check_rate_limit("shift_rsvp", &client, 30)?;
+    validate_len("display_handle", &req.display_handle, 80)?;
+    validate_len("contact", &req.contact, 120)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 4096)?;
+    }
+    let out = state
+        .db
+        .rsvp_for_shift(
+            &shift_id,
+            req.rsvp_id.as_deref(),
+            &req.display_handle,
+            &req.contact,
+            req.zk_envelope.as_deref(),
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+async fn attend_shift_rsvp(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
+    AxumPath(rsvp_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    state
+        .db
+        .mark_shift_rsvp_attended(&rsvp_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({ "ok": true, "attended": true })))
+}
+
+async fn download_shift_ics(
+    State(state): State<AppState>,
+    AxumPath(shift_id): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let (filename, ics) = state
+        .db
+        .build_shift_ics(&shift_id)
+        .map_err(|_| AppError::NotFound("Shift not found"))?;
+    let mut resp = (
+        [(header::CONTENT_TYPE, "text/calendar; charset=utf-8")],
+        ics,
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
+    }
+    Ok(resp)
 }
 
 async fn issue_my_share(
@@ -3151,5 +3422,215 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn phase1_petitions_c3_guard_zk_signing_and_clerk_packet() {
+        let db = test_db(); // Hempstead 501(c)(3) + youth_mode
+        let steward_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let app = build_router(db);
+
+        // 1) 501(c)(3) mode must reject partisan candidate language in petition title/demand
+        let partisan = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/petitions")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"title":"Vote for Jane Doe","target_name":"Town Board","demand_body":"Elect Jane Doe","goal_signatures":100,"letter_mode":true}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(partisan.status(), StatusCode::BAD_REQUEST);
+
+        // 2) Nonpartisan petition succeeds
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/petitions")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"title":"Clean Water Testing Transparency","target_name":"Town Board","target_email":"clerk@town.example.gov","demand_body":"Publish monthly school water lead reports.","goal_signatures":150,"letter_mode":true}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+        let pet_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(created.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let pet_id = pet_json["id"].as_str().unwrap().to_string();
+
+        // 3) Youth mode refuses contact info on petition signing
+        let bad_sign = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/petitions/{pet_id}/sign"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"display_name":"Sam","zip_or_district":"11550","comment_text":"Please pass this","contact":"sam@example.org"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_sign.status(), StatusCode::BAD_REQUEST);
+
+        // 4) Zero-PII signing succeeds and increments count
+        let ok_sign = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/petitions/{pet_id}/sign"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"display_name":"Sam","zip_or_district":"11550","comment_text":"Our school needs clean water.","contact":""}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_sign.status(), StatusCode::OK);
+        let sign_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(ok_sign.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sign_json["total_signatures"], 1);
+        // Youth mode replaces real name with nature codename
+        assert_ne!(sign_json["display_name"].as_str().unwrap(), "Sam");
+
+        // 5) Printable Clerk Packet renders cleanly for Ring 3+
+        let pkt = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/print/petition-packet/{pet_id}"))
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pkt.status(), StatusCode::OK);
+        let html = String::from_utf8(
+            axum::body::to_bytes(pkt.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains("Clean Water Testing Transparency"));
+        assert!(html.contains("Our school needs clean water."));
+    }
+
+    #[tokio::test]
+    async fn phase1_events_shifts_capacity_door_checkoff_and_zero_pii_ics_reminders() {
+        let db = test_db();
+        let steward_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let app = build_router(db);
+
+        // 1) Create event with a 1-spot shift to test capacity enforcement
+        let ev_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/events")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"title":"Saturday Canvass","description":"Talk with neighbors","event_date":"2026-12-19","neighborhood":"Elmont","exact_address":"700 Hempstead Tpke","shifts":[{"label":"Morning Walk","start_time":"10:00","end_time":"12:00","capacity":1}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ev_res.status(), StatusCode::OK);
+        let ev_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(ev_res.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let shift_id = ev_json["shifts"][0]["id"].as_str().unwrap().to_string();
+
+        // 2) First RSVP fills the 1-spot shift
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/shifts/{shift_id}/rsvp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"display_handle":"","contact":""}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let r1_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(r1.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r1_json["spots_left"], 0);
+        let rsvp_id = r1_json["id"].as_str().unwrap().to_string();
+
+        // 3) Second RSVP rejected because shift is full
+        let r2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/shifts/{shift_id}/rsvp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"display_handle":"","contact":""}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::BAD_REQUEST);
+
+        // 4) Door check-off marks volunteer as attended
+        let att = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/shifts/rsvps/{rsvp_id}/attend"))
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(att.status(), StatusCode::OK);
+
+        // 5) Zero-PII .ics calendar download includes 24h & 2h VALARMs and redacts exact address in Youth Mode
+        let ics_res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/shifts/{shift_id}/ics"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ics_res.status(), StatusCode::OK);
+        let ics = String::from_utf8(
+            axum::body::to_bytes(ics_res.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(ics.contains("BEGIN:VCALENDAR"));
+        assert!(ics.contains("TRIGGER:-P1D"));
+        assert!(ics.contains("TRIGGER:-PT2H"));
+        assert!(ics.contains("LOCATION:Elmont"));
+        assert!(!ics.contains("700 Hempstead Tpke"));
     }
 }

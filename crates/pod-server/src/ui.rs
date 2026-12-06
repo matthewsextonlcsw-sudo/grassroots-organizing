@@ -3,7 +3,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#b83a24" />
   <link rel="manifest" href="/manifest.json" />
   <title>Grassroots Organizing — Local-First Action Workbench</title>
@@ -28,13 +28,24 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       --radius: 14px;
     }
     * { box-sizing: border-box; }
-    html { font-size: 16.5px; }
+    html { font-size: 16px; -webkit-text-size-adjust: 100%; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--ink);
       line-height: 1.55;
+      overflow-x: hidden;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+      accent-color: var(--accent);
+    }
+    ::selection { background: rgba(184, 58, 36, 0.16); color: var(--ink); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button, select, input, textarea { transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease; }
+    button:active:not(:disabled) { transform: translateY(1px); }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
     }
     header.topbar {
       background: #1b1a18;
@@ -263,13 +274,97 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
     .kpi-val { font-size: 1.55rem; font-weight: 800; margin: 3px 0 2px; line-height: 1.15; }
     .kpi-sub { font-size: 0.78rem; color: var(--muted); }
     .stance-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--soft); margin-top: 8px; }
-    .org-tier { border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 10px; padding: 10px 12px; background: var(--soft); }
-    .org-tier.r4 { border-left-color: var(--purple); background: var(--purple-bg); }
-    .org-tier.r3 { border-left-color: var(--green); background: var(--green-bg); }
-    .org-tier.r2 { border-left-color: var(--amber); background: var(--amber-bg); }
+    .org-tier { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--soft); }
+    .org-tier.r4 { border-color: #d8b4fe; background: var(--purple-bg); }
+    .org-tier.r3 { border-color: #86efac; background: var(--green-bg); }
+    .org-tier.r2 { border-color: #fcd34d; background: var(--amber-bg); }
     .org-connector { width: 2px; height: 12px; background: var(--border); margin: 0 auto; }
     .org-nodes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .org-node { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; font-size: 0.78rem; display: flex; align-items: center; gap: 6px; }
+
+    .mobile-menu-btn { display: none; }
+    .mobile-bottom-nav { display: none; }
+
+    @media (pointer: coarse), (max-width: 767px) {
+      .btn, button.ctrl-btn, nav.tabs button, .map-hud button {
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      input, textarea, select, select.field {
+        min-height: 44px;
+        font-size: 16px;
+      }
+      header.topbar { padding: 10px 14px; }
+      .brand { flex: 1; min-width: 0; }
+      .brand span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .mobile-menu-btn { display: inline-flex; }
+      .controls {
+        display: none;
+        width: 100%;
+        padding-top: 8px;
+        border-top: 1px solid #3f3b37;
+      }
+      .controls.open {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .controls.open #packSelect { grid-column: 1 / -1; width: 100%; }
+      nav.tabs {
+        padding: 8px 12px;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+      }
+      nav.tabs::-webkit-scrollbar { display: none; }
+      main { padding: 14px 12px calc(92px + env(safe-area-inset-bottom)); }
+      .grid-2 { grid-template-columns: 1fr; gap: 12px; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .card { padding: 14px 15px; border-radius: 12px; margin-bottom: 12px; }
+      .map-shell { height: clamp(280px, 48vh, 420px); }
+      .tele-text { font-size: clamp(20px, 5.5vw, 26px); }
+      #inviteModal, #aiOptInModal, #anonModeModal {
+        align-items: flex-end !important;
+        padding: 0 !important;
+      }
+      #inviteModal > .card, #aiOptInModal > .card, #anonModeModal > .card {
+        border-radius: 18px 18px 0 0;
+        max-height: 88vh;
+        overflow-y: auto;
+        padding-bottom: calc(18px + env(safe-area-inset-bottom));
+      }
+      .mobile-bottom-nav {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 90;
+        background: #1b1a18;
+        border-top: 2px solid var(--accent);
+        padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+        gap: 2px;
+      }
+      .mobile-bottom-nav button {
+        border: none;
+        background: transparent;
+        color: #d6d3d1;
+        font-family: inherit;
+        font-size: 0.72rem;
+        font-weight: 700;
+        min-height: 44px;
+        border-radius: 8px;
+        cursor: pointer;
+        padding: 4px 2px;
+      }
+      .mobile-bottom-nav button.active {
+        background: #292524;
+        color: #ffffff;
+        box-shadow: inset 0 -2px 0 var(--accent);
+      }
+    }
   </style>
 </head>
 <body>
@@ -279,7 +374,8 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
     <strong>Grassroots Organizing</strong>
     <span id="orgSubtitle">Loading Local Pack...</span>
   </div>
-  <div class="controls">
+  <button class="ctrl-btn mobile-menu-btn" id="mobileMenuBtn" aria-expanded="false" aria-controls="topbarControls">Menu</button>
+  <div class="controls" id="topbarControls">
     <select id="packSelect" aria-label="Switch Local Pack">
       <option value="hempstead-ny">Client #1: From Protest to Policy (Hempstead, NY)</option>
       <option value="la-seals-demo">National Demo: Save LA Seals (Santa Monica, CA)</option>
@@ -911,6 +1007,14 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
   </section>
 </main>
 
+<nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Mobile Navigation">
+  <button type="button" class="active" data-mobile-tab="org-dash">Home</button>
+  <button type="button" data-mobile-tab="checkin">Check-In</button>
+  <button type="button" data-mobile-tab="maps">Map</button>
+  <button type="button" data-mobile-tab="speak">Speak</button>
+  <button type="button" data-mobile-tab="mobius">Loops</button>
+</nav>
+
 <script src="/app.js" defer></script>
 </body>
 </html>
@@ -998,16 +1102,40 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
-// Tab switching
+// Tab switching + Mobile Bottom Nav & Header Menu
+function syncMobileNav(tabName) {
+  document.querySelectorAll('#mobileBottomNav button').forEach(mb => {
+    mb.classList.toggle('active', mb.dataset.mobileTab === tabName);
+  });
+}
 document.querySelectorAll('#tabNav button').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('#tabNav button').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
     btn.classList.add('active');
     document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+    syncMobileNav(btn.dataset.tab);
     if (btn.dataset.tab === 'maps') drawInteractiveMap();
   });
 });
+const mobileMenuBtn = document.getElementById('mobileMenuBtn');
+const topbarControls = document.getElementById('topbarControls');
+if (mobileMenuBtn && topbarControls) {
+  mobileMenuBtn.addEventListener('click', () => {
+    const open = topbarControls.classList.toggle('open');
+    mobileMenuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    mobileMenuBtn.textContent = open ? 'Close' : 'Menu';
+  });
+}
+const mobileBottomNav = document.getElementById('mobileBottomNav');
+if (mobileBottomNav) {
+  mobileBottomNav.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-mobile-tab]');
+    if (!btn) return;
+    const target = document.querySelector(`#tabNav button[data-tab="${btn.dataset.mobileTab}"]`);
+    if (target) target.click();
+  });
+}
 
 // Offline queue helpers
 function getQueue() { return JSON.parse(localStorage.getItem('go_offline_queue') || '[]'); }

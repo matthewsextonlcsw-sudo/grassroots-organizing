@@ -1,0 +1,108 @@
+{
+  "id": "hempstead-ny",
+  "name": "From Protest to Policy, Inc.",
+  "place": "Town of Hempstead, NY",
+  "tagline": "Simulation-based civic action labs turning youth energy & elder wisdom into real local policy.",
+  "org_mode": "charity501c3",
+  "youth_mode": true,
+  "civic_credit_enabled": true,
+  "languages": ["English", "Español", "Kreyòl Ayisyen"],
+  "donate_url": "https://www.zeffy.com/en-US/donation-form/donate-to-from-protest-to-policy",
+  "ein_verified": false,
+  "map_center_lat": 40.6860,
+  "map_center_lng": -73.6180,
+  "map_zoom": 12,
+  "last_verified_at": "2026-12-05",
+  "verified_by": "Step 1 Research Scan",
+  "public_safety_feeds": [
+    { "id": "ny511", "label": "511NY Live Traffic & Transit", "kind": "traffic_511", "url": "https://511ny.org" },
+    { "id": "nassau-oem", "label": "Nassau County Emergency Management", "kind": "county_oem", "url": "https://www.nassaucountyny.gov/1619/Emergency-Management" }
+  ],
+  "pods": [
+    { "id": "pod-elmont", "name": "Elmont Youth Civic Lab Pod", "focus_area": "Youth Hearings & School Outreach", "lead": "Maya-11thGrade", "hosting_mode": "Self-Hosted Free", "status": "active", "member_count": 3, "members": ["Maya-11thGrade", "Devon-Elmont", "Newcomer-QR"] },
+    { "id": "pod-toh-board", "name": "Town Hall Testimony & Legal Watch", "focus_area": "Town Board Calendar & 90-Day Watch", "lead": "Dr. Tammie (Founder)", "hosting_mode": "Managed Pod ($19/mo)", "status": "active", "member_count": 2, "members": ["Dr. Tammie (Founder)", "Joan S. (Board)"] },
+    { "id": "pod-roosevelt", "name": "Roosevelt & Uniondale Outreach Pod", "focus_area": "Bilingual Door Knock & Rides", "lead": "Joan S. (Board)", "hosting_mode": "Self-Hosted Free", "status": "railroad_ready", "member_count": 2, "members": ["Joan S. (Board)", "Carlos-Hempstead"] }
+  ],
+  "targets": [
+    {
+      "id": "toh-board",
+      "name": "Town of Hempstead Town Board",
+      "kind": "public_board",
+      "meeting_schedule": "Alternates 10:30 AM and 7:00 PM sessions",
+      "location": "1 Washington Street, Hempstead, NY 11550",
+      "lat": 40.7062,
+      "lng": -73.6187,
+      "speaking_rules": "Submit speaker request card to Public Safety officers in the pavilion before meeting; general comment follows Public Hearing & Decision calendars.",
+      "speech_limit_secs": 180
+    }
+  ],
+  "districts": [
+    { "id": "d1", "name": "Council District 1", "summary": "Roosevelt, Lakeview, parts of Uniondale, Freeport, Hempstead, Baldwin", "lat": 40.6788, "lng": -73.5890, "radius_meters": 2200 },
+    { "id": "d2", "name": "Council District 2", "summary": "Elmont, Garden City, Franklin Square, New Hyde Park, West Hempstead", "lat": 40.7008, "lng": -73.7128, "radius_meters": 2200 },
+    { "id": "d3", "name": "Council District 3", "summary": "Inwood, Lawrence, Atlantic Beach, Cedarhurst, Valley Stream", "lat": 40.6209, "lng": -73.7458, "radius_meters": 2000 },
+    { "id": "d4", "name": "Council District 4", "summary": "Oceanside, Rockville Centre, Island Park, East Rockaway", "lat": 40.6384, "lng": -73.6401, "radius_meters": 2000 },
+    { "id": "d5", "name": "Council District 5", "summary": "Freeport, Merrick, Bellmore, Wantagh, Lido Beach", "lat": 40.6576, "lng": -73.5515, "radius_meters": 2200 },
+    { "id": "d6", "name": "Council District 6", "summary": "Levittown, Bethpage, East Meadow, Seaford", "lat": 40.7259, "lng": -73.5143, "radius_meters": 2200 }
+  ],
+  "staging_areas": [
+    { "id": "sa-elmont", "name": "Elmont Library Staging Desk", "address": "700 Hempstead Tpke, Elmont, NY", "lat": 40.7042, "lng": -73.7058, "hours": "Saturdays 11:30 AM – 4:30 PM", "supplies": "Bilingual flyers (EN/ES/HT), clipboards, QR badges, water", "captain": "Joan S." },
+    { "id": "sa-hempstead", "name": "Town Hall Pavilion Check-In", "address": "1 Washington St, Hempstead, NY", "lat": 40.7068, "lng": -73.6199, "hours": "Hearing nights 6:00 PM – 9:00 PM", "supplies": "Public Safety speaker slips, 3-min timers, extra pens", "captain": "Dr. Tammie" }
+  ],
+  "verified_allies": [
+    { "name": "Elmont Memorial Public Library", "role": "Civic Saturdays Screening Host", "location": "700 Hempstead Tpke, Elmont, NY" },
+    { "name": "Elmont Parkhurst Civic Association", "role": "Community Partner", "location": "Elmont, NY" },
+    { "name": "The Corridor Counts", "role": "Nassau Civic Coalition", "location": "Nassau County, NY" },
+    { "name": "Stony Brook School of Social Welfare", "role": "Academic Practicum Partner", "location": "Stony Brook, NY" }
+  ],
+  "sample_campaigns": [
+    {
+      "id": "camp-hempstead-maps",
+      "title": "Fair Hempstead Maps & 2028 Citizen Commission",
+      "place": "Town of Hempstead, NY",
+      "target_name": "Town of Hempstead Town Board",
+      "target_kind": "public_board",
+      "goal_sentence": "Move Town of Hempstead toward an independent citizen-led redistricting commission by 2028.",
+      "shared_coalition_id": "nassau-fair-maps-2026",
+      "active_loop_title": "Post-Screening Civic Lab #1: District Split Research",
+      "active_loop_rhythm": "steady",
+      "active_loop_date": "2026-12-12",
+      "active_ask": "Pair 5 students with elders to map split hamlets and draft a 3-minute Town Board presentation.",
+      "owner": "Dr. Tammie (Facilitator)",
+      "backup": "Joan S. (Board Mentor)",
+      "evidence_stage": 2
+    }
+  ],
+  "sample_walk_routes": [
+    {
+      "id": "route-elmont-civic",
+      "title": "Elmont Library to Hempstead Town Hall Outreach Strip",
+      "description": "Drop bilingual Civic Saturday flyers & check in with neighborhood hubs along Hempstead Turnpike.",
+      "stops": [
+        { "id": "hs1", "order": 1, "label": "Elmont Memorial Library", "address": "700 Hempstead Tpke, Elmont", "lat": 40.7037, "lng": -73.7042, "stance": "with_us", "notes": "Hosted Slay the Dragon screening — ask about January room." },
+        { "id": "hs2", "order": 2, "label": "Meacham Ave Barbershop Hub", "address": "Meacham Ave & Hempstead Tpke", "lat": 40.7049, "lng": -73.6915, "stance": "on_the_fence", "notes": "Owner open to counter flyer if bilingual." },
+        { "id": "hs3", "order": 3, "label": "Franklin Square Civic Hall", "address": "980 Hempstead Tpke", "lat": 40.7068, "lng": -73.6752, "stance": "on_the_fence", "notes": "Follow up with evening youth coordinator." },
+        { "id": "hs4", "order": 4, "label": "West Hempstead Library", "address": "500 Hempstead Ave", "lat": 40.7031, "lng": -73.6495, "stance": "with_us", "notes": "Requested 25 Spanish flyers." },
+        { "id": "hs5", "order": 5, "label": "Hempstead Town Hall Pavilion", "address": "1 Washington St, Hempstead", "lat": 40.7062, "lng": -73.6187, "stance": "hard_no", "notes": "Pavilion entrance where Public Safety speaker slips are filed." }
+      ]
+    }
+  ],
+  "sample_people": [
+    { "id": "hp1", "handle_or_name": "Dr. Tammie (Steward)", "contact_info": "fromprotesttopolicy@gmail.com", "trust_ring": 4, "vouched_by": "Founder", "stance": "with_us", "district": "District 2", "hours_logged": 42.0, "rest_mode": false },
+    { "id": "hp2", "handle_or_name": "Joan S. (Mentor)", "contact_info": "mentor-desk@local.pod", "trust_ring": 3, "vouched_by": "Dr. Tammie", "stance": "with_us", "district": "District 2", "hours_logged": 18.0, "rest_mode": false },
+    { "id": "hp3", "handle_or_name": "Maya-11thGrade", "contact_info": "parent-consent-on-file", "trust_ring": 2, "vouched_by": "Dr. Tammie", "stance": "with_us", "district": "District 1", "hours_logged": 12.5, "rest_mode": false },
+    { "id": "hp4", "handle_or_name": "Devon-ElmontHS", "contact_info": "parent-consent-on-file", "trust_ring": 2, "vouched_by": "Joan S.", "stance": "on_the_fence", "district": "District 2", "hours_logged": 6.0, "rest_mode": false },
+    { "id": "hp5", "handle_or_name": "Ms. Alvarez (Elder)", "contact_info": "516-555-0188", "trust_ring": 2, "vouched_by": "Aubrey P.", "stance": "on_the_fence", "district": "District 1", "hours_logged": 8.0, "rest_mode": false },
+    { "id": "hp6", "handle_or_name": "Newcomer-QR-44", "contact_info": "none-required", "trust_ring": 1, "vouched_by": "Self-QR", "stance": "on_the_fence", "district": "District 4", "hours_logged": 0.0, "rest_mode": false }
+  ],
+  "sample_briefs": [
+    {
+      "id": "hb1",
+      "title": "Town Board Speaker Order & Rehearsal Strategy",
+      "body_template": "Core facilitators meet at {{SPOT}} 30 minutes before the 7:00 PM gavel. Youth speakers go #2 and #4 after elder framing so the 3-minute clock hits hardest.",
+      "canary_slot": "{{SPOT}}",
+      "canary_variants": ["the east pavilion doors", "the main lobby bench", "the south side steps"],
+      "hold_to_view": true,
+      "expires_hours": 48
+    }
+  ]
+}

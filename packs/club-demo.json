@@ -1,0 +1,92 @@
+{
+  "id": "club-demo",
+  "name": "Maple County Local Club (Demo Pack)",
+  "place": "Maple County, USA",
+  "tagline": "Fictional adult local political club demo — volunteer shifts, walk arrows & clean CSV export.",
+  "org_mode": "political_club",
+  "youth_mode": false,
+  "civic_credit_enabled": false,
+  "languages": ["English", "Español"],
+  "donate_url": "https://secure.actblue.com/",
+  "ein_verified": true,
+  "map_center_lat": 40.7420,
+  "map_center_lng": -73.6400,
+  "map_zoom": 13,
+  "last_verified_at": "2026-12-05",
+  "verified_by": "Club Secretary",
+  "public_safety_feeds": [
+    { "id": "ny511-club", "label": "511NY Regional Traffic", "kind": "traffic_511", "url": "https://511ny.org" }
+  ],
+  "pods": [
+    { "id": "pod-ward4", "name": "Ward 4 Canvass Pod", "focus_area": "Saturday Door Walk & Lit Drop", "lead": "Club Secretary", "hosting_mode": "Managed Pod ($19/mo)", "status": "active", "member_count": 2, "members": ["Club Secretary", "Ward Captain"] },
+    { "id": "pod-rides", "name": "Main Street Phone & Ride Pod", "focus_area": "On-the-Fence Follow-Ups & Rides", "lead": "Ward Captain", "hosting_mode": "Self-Hosted Free", "status": "active", "member_count": 2, "members": ["Ward Captain", "Neighbor-Pat"] }
+  ],
+  "targets": [
+    {
+      "id": "county-leg",
+      "name": "Maple County Legislature / Ward 4",
+      "kind": "candidate",
+      "meeting_schedule": "Tuesdays 7:00 PM + Saturday Canvass Shifts",
+      "location": "100 Main St, Maple County",
+      "lat": 40.7420,
+      "lng": -73.6400,
+      "speaking_rules": "Club mode unlocked: candidate/ballot targets allowed on isolated club pod (zero charity data).",
+      "speech_limit_secs": 180
+    }
+  ],
+  "districts": [
+    { "id": "p1", "name": "Precinct 12 (Downtown)", "summary": "High renter & commuter turnout turf", "lat": 40.7450, "lng": -73.6460, "radius_meters": 1000 },
+    { "id": "p2", "name": "Precinct 18 (Oak Park)", "summary": "Persuadable swing households", "lat": 40.7380, "lng": -73.6310, "radius_meters": 1000 }
+  ],
+  "staging_areas": [
+    { "id": "sa-main", "name": "Main St Coffee Launch HQ", "address": "102 Main St, Maple County", "lat": 40.7452, "lng": -73.6479, "hours": "Sat 9:30 AM – 5:00 PM", "supplies": "Walk packets, literature bags, spare chargers, coffee", "captain": "Chris" }
+  ],
+  "verified_allies": [
+    { "name": "Maple County Labor Council", "role": "Shift Partner", "location": "22 Union Way" }
+  ],
+  "sample_campaigns": [
+    {
+      "id": "camp-club-gotv",
+      "title": "Ward 4 Transit & Turnout Drive",
+      "place": "Maple County, USA",
+      "target_name": "Maple County Legislature / Ward 4",
+      "target_kind": "candidate",
+      "goal_sentence": "Deliver 150 confirmed Saturday canvass conversations and pack Tuesday's transit budget vote.",
+      "shared_coalition_id": "county-transit-2026",
+      "active_loop_title": "Weekend Precinct 12 & 18 Canvass Shift",
+      "active_loop_rhythm": "steady",
+      "active_loop_date": "2026-12-13",
+      "active_ask": "Tag every door With Us / On the Fence / Hard No and queue fence households for Sunday follow-up.",
+      "owner": "Chris (Field Chair)",
+      "backup": "Pat (Data Lead)",
+      "evidence_stage": 2
+    }
+  ],
+  "sample_walk_routes": [
+    {
+      "id": "route-club-main",
+      "title": "Precinct 12 Main Street Door-to-Door",
+      "description": "Numbered walking arrows for zero-confusion volunteer shifts.",
+      "stops": [
+        { "id": "cs1", "order": 1, "label": "102 Main St (Coffee Launch)", "address": "102 Main St", "lat": 40.7448, "lng": -73.6472, "stance": "with_us", "notes": "Staging table & clipboards." },
+        { "id": "cs2", "order": 2, "label": "144 Oak Ave", "address": "144 Oak Ave", "lat": 40.7429, "lng": -73.6435, "stance": "on_the_fence", "notes": "Asked about bus evening hours." },
+        { "id": "cs3", "order": 3, "label": "210 Pine St", "address": "210 Pine St", "lat": 40.7405, "lng": -73.6388, "stance": "on_the_fence", "notes": "Follow up Sunday afternoon." }
+      ]
+    }
+  ],
+  "sample_people": [
+    { "id": "cp1", "handle_or_name": "Chris (Steward)", "contact_info": "chris@mapleclub.example", "trust_ring": 4, "vouched_by": "Chair", "stance": "with_us", "district": "Precinct 12", "hours_logged": 26.0, "rest_mode": false },
+    { "id": "cp2", "handle_or_name": "Pat (Captain)", "contact_info": "555-0102", "trust_ring": 3, "vouched_by": "Chris", "stance": "with_us", "district": "Precinct 18", "hours_logged": 15.0, "rest_mode": false }
+  ],
+  "sample_briefs": [
+    {
+      "id": "cb1",
+      "title": "Precinct 18 Persuasion Script & Opposition Counter",
+      "body_template": "Focus on {{ISSUE}} at doors #2 and #3; avoid getting baited on national talking points.",
+      "canary_slot": "{{ISSUE}}",
+      "canary_variants": ["evening bus reliability", "the 8 PM bus schedule", "commuter transit frequency"],
+      "hold_to_view": false,
+      "expires_hours": 24
+    }
+  ]
+}

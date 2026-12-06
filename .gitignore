@@ -1,0 +1,9 @@
+/target
+*.db
+*.db-wal
+*.db-shm
+*.key
+*.enc
+.env
+.DS_Store
+data/

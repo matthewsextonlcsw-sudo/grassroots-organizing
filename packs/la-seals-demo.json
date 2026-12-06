@@ -1,0 +1,98 @@
+{
+  "id": "la-seals-demo",
+  "name": "Save LA Seals (Demo Pack)",
+  "place": "Santa Monica & Malibu Coast, CA",
+  "tagline": "Protecting harbor seal pupping beaches through verified coastal reporting & public hearings.",
+  "org_mode": "charity501c3",
+  "youth_mode": false,
+  "civic_credit_enabled": false,
+  "languages": ["English", "Español"],
+  "donate_url": "https://www.zeffy.com/",
+  "ein_verified": true,
+  "map_center_lat": 34.0220,
+  "map_center_lng": -118.5120,
+  "map_zoom": 12,
+  "last_verified_at": "2026-12-05",
+  "verified_by": "LA Coastal Volunteer Lead",
+  "public_safety_feeds": [
+    { "id": "caltrans", "label": "Caltrans QuickMap Traffic", "kind": "traffic_511", "url": "https://quickmap.dot.ca.gov" },
+    { "id": "notifyla", "label": "NotifyLA Emergency Updates", "kind": "county_oem", "url": "https://emergency.lacity.gov/updates" }
+  ],
+  "pods": [
+    { "id": "pod-sm-pier", "name": "Santa Monica Pier Beach Watch Pod", "focus_area": "Weekend Pupping Beach Canvass", "lead": "Coastal Lead", "hosting_mode": "Self-Hosted Free", "status": "active", "member_count": 2, "members": ["Coastal Lead", "Surfer-Sam"] },
+    { "id": "pod-malibu", "name": "Malibu Coastal Hearing Pod", "focus_area": "Coastal Commission Testimony", "lead": "Surfer-Sam", "hosting_mode": "Managed Pod ($19/mo)", "status": "standby", "member_count": 2, "members": ["Surfer-Sam", "Beach-Watcher"] }
+  ],
+  "targets": [
+    {
+      "id": "ca-coastal",
+      "name": "California Coastal Commission & LA City Council",
+      "kind": "agency_commission",
+      "meeting_schedule": "Monthly Coastal Commission hearings + weekly LA Council",
+      "location": "200 N Spring St, Los Angeles, CA / Coastal Hearing Room",
+      "lat": 34.0537,
+      "lng": -118.2427,
+      "speaking_rules": "Register online 24h ahead or turn in speaker slip at door. Strict 2-minute timer on agenda items.",
+      "speech_limit_secs": 120
+    }
+  ],
+  "districts": [
+    { "id": "z1", "name": "Santa Monica Pier Cove", "summary": "High tourist foot traffic — surf shop outreach zone", "lat": 34.0092, "lng": -118.4976, "radius_meters": 1400 },
+    { "id": "z2", "name": "Will Rogers State Beach", "summary": "Morning haul-out observation zone", "lat": 34.0358, "lng": -118.5364, "radius_meters": 1600 },
+    { "id": "z3", "name": "Malibu Lagoon / Point Dume", "summary": "Separate Marine Mammal Care Center responder routing", "lat": 34.0324, "lng": -118.6815, "radius_meters": 2200 }
+  ],
+  "staging_areas": [
+    { "id": "sa-pier", "name": "Pier South Shade Canopy", "address": "1550 Ocean Front Walk, Santa Monica", "lat": 34.0080, "lng": -118.4965, "hours": "Sat–Sun 8:00 AM – 1:00 PM", "supplies": "Waterproof seal-reporting cards, binoculars, clipboards", "captain": "Elena" }
+  ],
+  "verified_allies": [
+    { "name": "Marine Mammal Care Center (LA)", "role": "Authorized Wildlife Responder", "location": "San Pedro, CA" },
+    { "name": "Santa Monica Baykeeper Volunteers", "role": "Water & Beach Partner", "location": "Santa Monica, CA" }
+  ],
+  "sample_campaigns": [
+    {
+      "id": "camp-la-seals",
+      "title": "Seasonal Pupping Cove Protection & Shop Cards",
+      "place": "Santa Monica & Malibu, CA",
+      "target_name": "California Coastal Commission & LA City Council",
+      "target_kind": "agency_commission",
+      "goal_sentence": "Win a 90-day seasonal pupping buffer and place verified seal-reporting cards in 15 coastal surf shops.",
+      "shared_coalition_id": "socal-marine-2026",
+      "active_loop_title": "Pier Surf Shop Card Placement & Coastal Comment Prep",
+      "active_loop_rhythm": "steady",
+      "active_loop_date": "2026-12-14",
+      "active_ask": "Place verified bilingual reporting cards in 5 surf shops and log 10 Coastal Commission written comments.",
+      "owner": "Elena (Marine Lead)",
+      "backup": "Marcus (Beach Captain)",
+      "evidence_stage": 3
+    }
+  ],
+  "sample_walk_routes": [
+    {
+      "id": "route-sm-surf",
+      "title": "Santa Monica Ocean Ave Surf Shop Walk",
+      "description": "Ask beach rental & surf shops to display verified seal-reporting cards at checkout.",
+      "stops": [
+        { "id": "ls1", "order": 1, "label": "Pier South Board Rental", "address": "1550 Ocean Front Walk", "lat": 34.0085, "lng": -118.4955, "stance": "with_us", "notes": "Displayed card in front window!" },
+        { "id": "ls2", "order": 2, "label": "Venice-SM Surf Co.", "address": "1710 Ocean Ave", "lat": 34.0124, "lng": -118.4931, "stance": "on_the_fence", "notes": "Manager out until Tuesday 2 PM." },
+        { "id": "ls3", "order": 3, "label": "Bay Kayak & Paddle", "address": "1900 Pacific Coast Hwy", "lat": 34.0218, "lng": -118.5042, "stance": "on_the_fence", "notes": "Asked for Spanish version of card." },
+        { "id": "ls4", "order": 4, "label": "Will Rogers Lifeguard HQ", "address": "15800 Pacific Coast Hwy", "lat": 34.0351, "lng": -118.5335, "stance": "with_us", "notes": "Confirmed responder hotline." }
+      ]
+    }
+  ],
+  "sample_people": [
+    { "id": "lp1", "handle_or_name": "Elena (Steward)", "contact_info": "elena@seals-demo.org", "trust_ring": 4, "vouched_by": "Founder", "stance": "with_us", "district": "Pier Cove", "hours_logged": 34.0, "rest_mode": false },
+    { "id": "lp2", "handle_or_name": "Marcus (Captain)", "contact_info": "310-555-0144", "trust_ring": 3, "vouched_by": "Elena", "stance": "with_us", "district": "Will Rogers", "hours_logged": 21.0, "rest_mode": false },
+    { "id": "lp3", "handle_or_name": "Surfer-Sam", "contact_info": "310-555-0177", "trust_ring": 2, "vouched_by": "Marcus", "stance": "on_the_fence", "district": "Pier Cove", "hours_logged": 5.5, "rest_mode": false },
+    { "id": "lp4", "handle_or_name": "BeachWalk-19", "contact_info": "none", "trust_ring": 1, "vouched_by": "Self-QR", "stance": "on_the_fence", "district": "Malibu", "hours_logged": 0.0, "rest_mode": false }
+  ],
+  "sample_briefs": [
+    {
+      "id": "lb1",
+      "title": "Coastal Commission Legal Filing & Harassment Evidence",
+      "body_template": "Submit timestamped haul-out photos ONLY to {{COUNSEL}} before Thursday's hearing. Keep exact GPS coordinates of unguarded coves off public posts.",
+      "canary_slot": "{{COUNSEL}}",
+      "canary_variants": ["our coastal legal team", "lead counsel Rivera", "the marine legal clinic"],
+      "hold_to_view": true,
+      "expires_hours": 72
+    }
+  ]
+}

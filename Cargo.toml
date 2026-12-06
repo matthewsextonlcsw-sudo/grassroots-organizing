@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-domain",
+    "crates/crypto-vault",
+    "crates/pdf-kit",
+    "crates/mobius-relay",
+    "crates/pod-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["MWS Consulting Studio"]
+
+[workspace.dependencies]
+axum = "0.7"
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
+hmac = "0.12"
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+sharks = "0.5"
+thiserror = "1.0"
+tokio = { version = "1.0", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "set-header"] }
+uuid = { version = "1.10", features = ["v4", "serde"] }

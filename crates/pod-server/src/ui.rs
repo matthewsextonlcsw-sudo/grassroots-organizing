@@ -1,0 +1,2287 @@
+/// Self-contained offline-capable PWA HTML + CSS + Vanilla JS (zero third-party CDNs or tracking SDKs).
+pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#b83a24" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>Grassroots Organizing — Local-First Action Workbench</title>
+  <style>
+    :root {
+      --bg: #faf8f4;
+      --surface: #ffffff;
+      --soft: #f3efe8;
+      --ink: #1b1a18;
+      --muted: #57534e;
+      --border: #e5dfd5;
+      --accent: #b83a24;
+      --accent-dark: #8c2817;
+      --green: #166534;
+      --green-bg: #ecfdf3;
+      --amber: #b45309;
+      --amber-bg: #fffbeb;
+      --red: #991b1b;
+      --red-bg: #fef2f2;
+      --purple: #6b21a8;
+      --purple-bg: #faf5ff;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    html { font-size: 16.5px; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.55;
+    }
+    header.topbar {
+      background: #1b1a18;
+      color: #faf8f4;
+      padding: 12px 18px;
+      border-bottom: 3px solid var(--accent);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand { display: flex; flex-direction: column; }
+    .brand strong { font-size: 1.08rem; letter-spacing: -0.01em; }
+    .brand span { font-size: 0.78rem; color: #d6d3d1; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    select, button.ctrl-btn {
+      font-family: inherit;
+      font-size: 0.84rem;
+      padding: 7px 11px;
+      border-radius: 9px;
+      border: 1px solid #44403c;
+      background: #292524;
+      color: #faf8f4;
+      cursor: pointer;
+    }
+    .pill {
+      font-size: 0.76rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #292524;
+      border: 1px solid #44403c;
+    }
+    .pill.offline { background: var(--amber-bg); color: var(--amber); border-color: #f59e0b; }
+    .pill.c3 { background: var(--green-bg); color: var(--green); border-color: #86efac; }
+    .pill.club { background: var(--purple-bg); color: var(--purple); border-color: #d8b4fe; }
+
+    nav.tabs {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 10px 18px;
+      background: var(--soft);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+    }
+    nav.tabs button {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink);
+      padding: 8px 13px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 0.85rem;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    nav.tabs button.active { background: var(--ink); color: #fff; }
+    nav.tabs button:hover:not(.active) { background: #e8e2d7; }
+
+    main { max-width: 1120px; margin: 0 auto; padding: 20px 18px 80px; }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-bottom: 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      margin-bottom: 16px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.04);
+    }
+    .card.urgent { background: var(--red-bg); border-color: #fca5a5; border-left: 6px solid var(--red); }
+    .card.purple { background: var(--purple-bg); border-color: #d8b4fe; border-left: 6px solid var(--purple); }
+    .card.warn { background: var(--amber-bg); border-color: #fcd34d; }
+    .card h2, .card h3 { margin: 0 0 8px; }
+
+    .btn {
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      padding: 9px 15px;
+      border-radius: 9px;
+      font-weight: 700;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--accent-dark); }
+    .btn.sec { background: var(--ink); }
+    .btn.soft { background: var(--soft); color: var(--ink); border: 1px solid var(--border); }
+    .btn.green { background: var(--green); }
+    .btn.amber { background: var(--amber); }
+    .btn.red { background: var(--red); }
+
+    input, textarea, select.field {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-family: inherit;
+      font-size: 0.94rem;
+      margin: 4px 0 10px;
+      background: #fff;
+      color: var(--ink);
+    }
+    label.lbl { font-weight: 700; font-size: 0.85rem; color: var(--muted); display: block; margin-top: 6px; }
+
+    /* Interactive Map Canvas */
+    .map-shell {
+      position: relative;
+      width: 100%;
+      height: 430px;
+      border-radius: 14px;
+      border: 2px solid var(--border);
+      overflow: hidden;
+      background: #e9e5dc;
+      user-select: none;
+      touch-action: none;
+      margin-bottom: 14px;
+    }
+    .map-layer {
+      position: absolute;
+      inset: 0;
+      cursor: grab;
+    }
+    .map-layer.adding { cursor: crosshair; }
+    .map-layer:active { cursor: grabbing; }
+    .map-hud {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 10;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .map-hud button {
+      background: rgba(27,26,24,0.9);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .map-hud button.on { background: var(--accent); border-color: var(--accent); }
+    .map-legend {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      z-index: 10;
+      background: rgba(255,255,255,0.93);
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      border: 1px solid var(--border);
+    }
+
+    /* Teleprompter */
+    .teleprompter-box {
+      background: #111110;
+      color: #faf8f4;
+      border-radius: 14px;
+      padding: 22px;
+      margin-top: 12px;
+    }
+    .tele-text {
+      font-size: 26px;
+      line-height: 1.45;
+      font-weight: 600;
+      margin: 14px 0;
+      min-height: 120px;
+    }
+    .timer-bar-wrap { height: 14px; background: #292524; border-radius: 999px; overflow: hidden; }
+    .timer-bar { height: 100%; width: 100%; background: #22c55e; transition: width 0.4s linear, background 0.3s; }
+
+    /* Ring 3 Watermark + Hold to View */
+    .brief-box {
+      position: relative;
+      border: 2px dashed var(--purple);
+      border-radius: 12px;
+      padding: 18px;
+      background: #fff;
+      overflow: hidden;
+      margin-top: 10px;
+    }
+    .brief-blur { filter: blur(8px); transition: filter 0.15s; user-select: none; }
+    .brief-box.revealed .brief-blur { filter: none; }
+    .watermark {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform: rotate(-18deg);
+      font-size: 1.05rem;
+      font-weight: 800;
+      color: rgba(184, 58, 36, 0.16);
+      text-align: center;
+    }
+
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 700; text-transform: uppercase; }
+    .b-with { background: var(--green-bg); color: var(--green); }
+    .b-fence { background: var(--amber-bg); color: var(--amber); }
+    .b-no { background: var(--red-bg); color: var(--red); }
+    .row-item {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .row-item:last-child { border-bottom: none; }
+    .small { font-size: 0.85rem; color: var(--muted); }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; box-shadow: 0 2px 8px rgba(0,0,0,0.03); }
+    .kpi-label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .kpi-val { font-size: 1.55rem; font-weight: 800; margin: 3px 0 2px; line-height: 1.15; }
+    .kpi-sub { font-size: 0.78rem; color: var(--muted); }
+    .stance-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--soft); margin-top: 8px; }
+    .org-tier { border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 10px; padding: 10px 12px; background: var(--soft); }
+    .org-tier.r4 { border-left-color: var(--purple); background: var(--purple-bg); }
+    .org-tier.r3 { border-left-color: var(--green); background: var(--green-bg); }
+    .org-tier.r2 { border-left-color: var(--amber); background: var(--amber-bg); }
+    .org-connector { width: 2px; height: 12px; background: var(--border); margin: 0 auto; }
+    .org-nodes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .org-node { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; font-size: 0.78rem; display: flex; align-items: center; gap: 6px; }
+  </style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <strong>Grassroots Organizing</strong>
+    <span id="orgSubtitle">Loading Local Pack...</span>
+  </div>
+  <div class="controls">
+    <select id="packSelect" aria-label="Switch Local Pack">
+      <option value="hempstead-ny">Client #1: From Protest to Policy (Hempstead, NY)</option>
+      <option value="la-seals-demo">National Demo: Save LA Seals (Santa Monica, CA)</option>
+      <option value="club-demo">National Demo: Maple County Local Club</option>
+    </select>
+    <select id="ringPreview" aria-label="Preview Trust Ring">
+      <option value="4">Viewing as: Ring 4 Steward</option>
+      <option value="3">Viewing as: Ring 3 Core (Native App)</option>
+      <option value="2">Viewing as: Ring 2 Vouched Volunteer</option>
+      <option value="1">Viewing as: Ring 1 Public Stranger</option>
+    </select>
+    <span id="modeBadge" class="pill c3">501(c)(3) Safe Mode</span>
+    <button class="ctrl-btn" id="anonModeBtn" title="Org Starting Setting: Standard vs 100% Anonymous Mode">Identity: Standard</button>
+    <button class="ctrl-btn" id="offlineToggleBtn" title="Simulate lost Wi-Fi / cell signal">Go Offline (Test)</button>
+    <button class="ctrl-btn" id="aiOptInBtn" title="Optional Offline Helper Settings (OFF by default)">Helper: OFF (0 MB)</button>
+    <span id="queueBadge" class="pill" style="display:none;">0 queued</span>
+    <button class="ctrl-btn" id="cleanSignoutBtn">Clean Sign-Out</button>
+  </div>
+</header>
+
+<div id="aiOptInModal" style="display:none;position:fixed;inset:0;background:rgba(27,26,24,0.65);z-index:100;align-items:center;justify-content:center;padding:16px;">
+  <div class="card" style="max-width:480px;width:100%;margin:0;">
+    <h2 style="margin-top:0;">Optional Offline Helper (OFF by Default)</h2>
+    <p class="small">Zero AI is installed or running by default. Maps, walk sheets, staging areas, QR check-in, speech timer, and Ring 3 security all work 100% without it.</p>
+    <div style="background:var(--soft);padding:12px;border-radius:10px;margin:12px 0;">
+      <label style="display:flex;align-items:center;gap:8px;font-weight:700;cursor:pointer;">
+        <input type="checkbox" id="aiOrgAllowToggle" style="width:auto;margin:0;" checked />
+        Level 1 — Group Policy: Allow optional offline helper for this group
+      </label>
+      <p class="small" style="margin:6px 0 0;">If unchecked by a Steward, the optional helper stays hidden for every member.</p>
+    </div>
+    <div style="background:var(--purple-bg);border:1px solid #d8b4fe;padding:12px;border-radius:10px;margin:12px 0;">
+      <strong>Level 2 — Personal Device Switch</strong>
+      <p id="aiOptInStatus" class="small" style="margin:6px 0 10px;"></p>
+      <button class="btn" id="aiUserOptInBtn" style="width:100%;">Enable / Download Optional Helper (Local Only)</button>
+    </div>
+    <div style="display:flex;justify-content:flex-end;">
+      <button class="btn soft" id="aiOptInCloseBtn">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="anonModeModal" style="display:none;position:fixed;inset:0;background:rgba(27,26,24,0.65);z-index:100;align-items:center;justify-content:center;padding:16px;">
+  <div class="card" style="max-width:540px;width:100%;margin:0;">
+    <h2 style="margin-top:0;">Org Starting Setting: Identity &amp; Anonymity</h2>
+    <p class="small">Choose how your group handles member identity from day one.</p>
+    <div style="background:var(--soft);padding:12px;border-radius:10px;margin:10px 0;">
+      <strong>Standard Mode</strong>
+      <p class="small" style="margin:4px 0 0;">Optional encrypted phone/email (hidden from Ring 1 &amp; 2, visible only to Ring 3/4 Stewards).</p>
+    </div>
+    <div style="background:var(--purple-bg);border:1px solid #d8b4fe;padding:12px;border-radius:10px;margin:10px 0;">
+      <strong>100% Anonymous / Zero-PII Mode</strong>
+      <p class="small" style="margin:4px 0 0;">Zero names, zero emails, and zero phone numbers stored on the server. Members sign in with a phone device key + Face ID/PIN, get vouched in person via a 10-min QR code, and keep a Paper Recovery Pass.</p>
+    </div>
+    <p id="anonModeStatus" class="small" style="font-weight:700;margin:10px 0;"></p>
+    <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;">
+      <button class="btn" id="toggleAnonModeBtn">Switch to 100% Anonymous Mode</button>
+      <button class="btn soft" id="anonModeCloseBtn">Close</button>
+    </div>
+  </div>
+</div>
+
+<nav class="tabs" id="tabNav">
+  <button class="active" data-tab="org-dash" id="orgDashTabBtn">Org Dashboard</button>
+  <button data-tab="mobius">1. Möbius Board</button>
+  <button data-tab="checkin">2. QR Check-In &amp; Rides</button>
+  <button data-tab="fence">3. On-the-Fence Queue</button>
+  <button data-tab="maps">4. Interactive Map &amp; Walk Arrows</button>
+  <button data-tab="speak">5. Speak-Up Teleprompter</button>
+  <button data-tab="vault">6. Ring 3 Vault &amp; Anti-Spy</button>
+  <button data-tab="pulse">7. Pulse &amp; Reports</button>
+  <button data-tab="ai" id="aiTabBtn" style="display:none;">8. Optional Offline Helper</button>
+</nav>
+
+<div id="liveAlertsBar" style="display:none;background:#fffbeb;border-bottom:2px solid #f59e0b;padding:10px 18px;"></div>
+
+<main>
+  <!-- ORG COMMAND DASHBOARD (RING 3/4 STEWARD HOME) -->
+  <section id="tab-org-dash" class="tab-pane active">
+    <div id="orgDashLocked" class="card warn" style="display:none;">
+      <h3>Org Command Dashboard Locked</h3>
+      <p>You are previewing <strong>Ring 1 or Ring 2</strong>. Switch the top-right preview selector to <strong>Ring 3 Core</strong> or <strong>Ring 4 Steward</strong> to view the organization command center.</p>
+    </div>
+
+    <div id="orgDashContent">
+      <div class="card purple">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2 id="dashOrgTitle" style="margin:0;">Org Command Center</h2>
+            <p id="dashOrgSub" class="small" style="margin:2px 0 0;"></p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn red" id="dashRailroadBtn">24h Railroad Alert</button>
+            <button class="btn" id="dashInviteBtn">Create 10-Min Invite</button>
+            <button class="btn sec" id="dashAnonBtn">Identity Mode</button>
+            <button class="btn soft" id="dashAiBtn">Optional Helper</button>
+            <a class="btn soft" href="/print/impact-report" target="_blank" style="text-decoration:none;">Impact Report</a>
+            <a class="btn soft" href="/print/walk-map" target="_blank" style="text-decoration:none;">Arrow Walk Sheet</a>
+          </div>
+        </div>
+        <div id="dashInviteOut" class="small" style="margin-top:8px;font-weight:700;color:var(--purple);"></div>
+      </div>
+
+      <div class="kpi-grid" id="dashKpiGrid"></div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-top:0;">Visual Org Chart (4 Trust Rings)</h3>
+          <p class="small" style="margin-top:0;">Promote or demote members across rings right from the chart.</p>
+          <div id="dashOrgChart"></div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">Organization Pod List</h3>
+          <div id="dashPodList"></div>
+          <hr style="border:none;border-top:1px solid #e5dfd5;margin:12px 0;">
+          <h4 style="margin:0 0 6px;font-size:0.9rem;">+ Launch New Pod</h4>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <input id="podName" placeholder="Pod name (e.g. Freeport Youth Pod)" style="flex:1.2;min-width:140px;margin:0;" />
+            <input id="podFocus" placeholder="Focus area" style="flex:1;min-width:120px;margin:0;" />
+            <input id="podLead" placeholder="Lead" style="flex:0.8;min-width:100px;margin:0;" />
+            <select id="podHosting" class="field" style="width:auto;margin:0;">
+              <option value="Self-Hosted Free">Self-Hosted Free</option>
+              <option value="Managed Pod ($19/mo)">Managed Pod ($19/mo)</option>
+            </select>
+            <button class="btn sec" id="addPodBtn">Add Pod</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card purple" id="dashLeaderHuddleCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;">Private Leaders-Only Huddle (Org Leader &amp; Pod Leaders)</h3>
+            <p class="small" style="margin:2px 0 0;">Encrypted at rest &bull; Strictly hidden from Ring 1 &amp; Ring 2 members.</p>
+          </div>
+          <span class="badge b-with">Ring 3/4 Leaders Only</span>
+        </div>
+        <div id="dashLeaderHuddleList" style="margin:10px 0;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="huddleSenderSel" class="field" style="width:auto;min-width:220px;margin:0;"></select>
+          <input id="huddleMsgInput" placeholder="Coordinate privately with Pod Leaders &amp; Org Leader..." style="flex:1;min-width:220px;margin:0;" />
+          <button class="btn" id="sendHuddleBtn">Send to Leaders Only</button>
+        </div>
+      </div>
+
+      <div class="card" id="dashMarketingCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;">Campaigns &amp; Grassroots Marketing Hub</h3>
+            <p class="small" style="margin:2px 0 0;">Launch campaigns (with 501(c)(3) guardrails), track QR channels, share Bring-3 friend links, and A/B test pitches.</p>
+          </div>
+          <a class="btn soft" href="/print/flyer" target="_blank" style="text-decoration:none;font-size:0.8rem;">Open Bilingual QR Flyer</a>
+        </div>
+
+        <div id="dashCampaignsList" style="margin:10px 0;"></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+          <input id="campTitle" placeholder="New Campaign Title" style="flex:1.2;min-width:150px;margin:0;" />
+          <input id="campTarget" placeholder="Target (e.g. Town Board)" style="flex:1;min-width:130px;margin:0;" />
+          <select id="campKind" class="field" style="width:auto;margin:0;">
+            <option value="public_board">Public Board</option>
+            <option value="school_board">School Board</option>
+            <option value="agency_commission">Agency / Commission</option>
+            <option value="candidate">Candidate (501c3 Blocked!)</option>
+          </select>
+          <select id="campAnonLock" class="field" style="width:auto;margin:0;">
+            <option value="false">Standard Identity</option>
+            <option value="true">Locked 100% Anonymous</option>
+          </select>
+          <input id="campGoal" placeholder="1-sentence clear goal" style="flex:1.5;min-width:180px;margin:0;" />
+          <button class="btn sec" id="addCampBtn">+ Launch Campaign</button>
+        </div>
+        <p id="campErrMsg" class="small" style="color:var(--red);margin:0 0 10px;"></p>
+
+        <div class="grid-2" style="margin-bottom:0;">
+          <div class="card soft" style="margin-bottom:0;">
+            <h4 style="margin:0 0 6px;">#1 QR Channel Tracking</h4>
+            <div id="dashQrChannels"></div>
+            <hr style="border:none;border-top:1px solid #e5dfd5;margin:10px 0;">
+            <h4 style="margin:0 0 6px;">#2 &ldquo;Bring 3 Neighbors&rdquo; Friend Link</h4>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <select id="bring3Sel" class="field" style="flex:1;margin:0;"></select>
+              <button class="btn soft" id="copyBring3Btn" style="padding:6px 10px;font-size:0.78rem;">Copy Link</button>
+              <button class="btn green" id="bumpBring3Btn" style="padding:6px 10px;font-size:0.78rem;">+1 Friend RSVP</button>
+            </div>
+            <div id="bring3Link" class="small" style="margin-top:5px;word-break:break-all;color:var(--purple);font-weight:700;"></div>
+          </div>
+
+          <div class="card soft" style="margin-bottom:0;">
+            <h4 style="margin:0 0 6px;">#3 A/B Door &amp; Flyer Pitch Test</h4>
+            <div id="dashAbPitches"></div>
+            <hr style="border:none;border-top:1px solid #e5dfd5;margin:10px 0;">
+            <h4 style="margin:0 0 6px;">#4 1-Click Share Kit (Text &amp; Social)</h4>
+            <textarea id="shareTextDraft" rows="2" style="font-size:0.82rem;margin:0 0 6px;"></textarea>
+            <div style="display:flex;gap:6px;margin-bottom:8px;">
+              <button class="btn soft" id="copyTextShareBtn" style="padding:5px 10px;font-size:0.78rem;">Copy 3-Line Text</button>
+            </div>
+            <textarea id="shareSocialDraft" rows="2" style="font-size:0.82rem;margin:0 0 6px;"></textarea>
+            <button class="btn soft" id="copySocialShareBtn" style="padding:5px 10px;font-size:0.78rem;">Copy Social Caption</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="dashNewsRadarCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;">AI Issue News Radar (Local &amp; National)</h3>
+            <p class="small" style="margin:2px 0 0;">Scans local &amp; national news tied to your group&rsquo;s issues, summarizes why it matters, and lets you push to the group in 1 tap.</p>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select id="newsScopeSel" class="field" style="width:auto;margin:0;">
+              <option value="all">All Issues (Local + National)</option>
+              <option value="local">Local Only</option>
+              <option value="national">National Only</option>
+            </select>
+            <input id="newsTopicInput" placeholder="Filter topic (e.g. board, housing)..." style="width:190px;margin:0;" />
+            <button class="btn sec" id="scanNewsBtn">Scan News</button>
+          </div>
+        </div>
+        <div id="dashNewsList" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-top:0;">Needs Attention Right Now</h3>
+          <h4 style="margin:10px 0 6px;font-size:0.9rem;color:var(--amber);">Active Field Alerts</h4>
+          <div id="dashAlertsList" class="small"></div>
+          <h4 style="margin:14px 0 6px;font-size:0.9rem;color:var(--ink);">Priority On-the-Fence Follow-Ups</h4>
+          <div id="dashFenceList"></div>
+          <h4 style="margin:14px 0 6px;font-size:0.9rem;color:var(--red);">Team Burnout &amp; Backup Requests</h4>
+          <div id="dashBackupList" class="small"></div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">Compliance, Safety &amp; Audit Feed</h3>
+          <div id="dashComplianceBox" class="card soft" style="margin-bottom:12px;"></div>
+          <h4 style="margin:8px 0 6px;font-size:0.9rem;">Recent Security Audit Log</h4>
+          <div id="dashAuditList" class="small"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 1: MOBIUS BOARD -->
+  <section id="tab-mobius" class="tab-pane">
+    <div id="railroadBanner" class="card urgent" style="display:none;">
+      <h3>URGENT RAILROAD ALERT ACTIVE (24-Hour Rapid Loop)</h3>
+      <p id="railroadText"></p>
+    </div>
+
+    <div class="grid-2">
+      <div class="card purple">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h2>Active Möbius Loop</h2>
+          <button class="btn red" id="launchRailroadBtn">Launch 24h Railroad Alert</button>
+        </div>
+        <div id="activeLoopBox"></div>
+        <hr style="border:none;border-top:1px solid #e5dfd5;margin:14px 0;">
+        <h3>Möbius Twist Gate (Close &amp; Auto-Launch Next Loop)</h3>
+        <label class="lbl">What did we ask?</label>
+        <input id="twAsked" placeholder="e.g. Adopt fair-maps resolution" />
+        <label class="lbl">What did the target do / say?</label>
+        <input id="twResp" placeholder="e.g. Voted yes 6-0 / Deferred to next month" />
+        <label class="lbl">What did we learn?</label>
+        <input id="twLearned" placeholder="e.g. Need 3 more speakers from District 1" />
+        <div class="grid-2" style="margin-bottom:0;">
+          <div>
+            <label class="lbl">Evidence Stage</label>
+            <select id="twStage" class="field">
+              <option value="1">1 - Rehearsal</option>
+              <option value="2">2 - Submitted / Filed</option>
+              <option value="3">3 - Acknowledged</option>
+              <option value="4">4 - Official Vote (Auto-spawns 90-Day Watch!)</option>
+              <option value="5">5 - Enforced in Real Life</option>
+            </select>
+          </div>
+          <div>
+            <label class="lbl">Next Loop Owner &amp; Check Date</label>
+            <input id="twOwner" placeholder="Next owner (e.g. Joan S.)" />
+            <input id="twDate" type="date" value="2026-12-19" />
+          </div>
+        </div>
+        <button class="btn" id="twistSubmitBtn">Close Loop &amp; Twist Into Next Loop</button>
+      </div>
+
+      <div class="card">
+        <h3>Campaign Goal &amp; Past Loop Memory (Hand-Off Binder)</h3>
+        <div id="campaignBox"></div>
+        <h3 style="margin-top:14px;">Previous Loops</h3>
+        <div id="pastLoopsBox"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: QR CHECK-IN & RIDES -->
+  <section id="tab-checkin" class="tab-pane">
+    <div class="grid-2">
+      <div class="card">
+        <h2>10-Second QR Check-In &amp; Paper Quick-Entry</h2>
+        <p class="small">Zero App Store download. Nicknames welcome. Works even in airplane mode (queues locally and syncs via <code>mobiusrelay.org</code>).</p>
+        <div id="anonCheckinBanner" class="card warn" style="display:none;padding:10px 12px;margin:8px 0;">
+          <strong>100% Anonymous Mode Active:</strong> Zero real names, emails, or phones are accepted or saved.
+          <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="btn soft" id="genCodenameBtn" style="padding:5px 10px;font-size:0.78rem;">New Random Codename</button>
+            <span class="small">Paper Recovery Pass: <code id="anonPassCode">----</code></span>
+          </div>
+        </div>
+        <label class="lbl">Name or Handle (Alias OK)</label>
+        <input id="ciHandle" placeholder="e.g. Maya-11thGrade or Surfer-Sam" />
+        <div id="ciContactWrap">
+          <label class="lbl">Optional Contact (Hidden from Ring 1 &amp; 2!)</label>
+          <input id="ciContact" placeholder="Phone or email (encrypted at rest)" />
+        </div>
+        <label class="lbl">District / Zone</label>
+        <select id="ciDistrict" class="field"></select>
+        <label class="lbl">Action RSVP / Role</label>
+        <select id="ciRole" class="field">
+          <option value="in">I'm In (Attending)</option>
+          <option value="speak">I Can Speak</option>
+          <option value="backup_speak">Backup Speaker</option>
+          <option value="give_ride">I Can Give a Ride</option>
+          <option value="need_ride">I Need a Ride</option>
+          <option value="cant">Can't This Time</option>
+        </select>
+        <label class="lbl">Initial Stance</label>
+        <select id="ciStance" class="field">
+          <option value="on_the_fence">On the Fence (Needs warm follow-up)</option>
+          <option value="with_us">With Us</option>
+          <option value="hard_no">Hard No</option>
+        </select>
+        <button class="btn" id="checkinBtn">Check In Now</button>
+      </div>
+
+      <div class="card">
+        <h3>Live QR Flyer &amp; Partner Lanes</h3>
+        <p class="small">Show this at library screenings, beach tables, or rallies. Route: <code>mobiusrelay.org</code></p>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;margin:12px 0;">
+          <a class="btn sec" href="/print/flyer" target="_blank" style="text-decoration:none;">Open Printable Bilingual QR Flyer</a>
+          <a class="btn soft" href="/print/action-sheet" target="_blank" style="text-decoration:none;">1-Page Action Sheet PDF</a>
+        </div>
+        <h3 style="margin-top:16px;">Verified Local Allies (Zero Roster Sharing)</h3>
+        <div id="alliesBox"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: ON-THE-FENCE QUEUE -->
+  <section id="tab-fence" class="tab-pane">
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div>
+          <h2>Daily "On-the-Fence" Persuasion Queue</h2>
+          <p class="small" style="margin:0;">Bloomberg / Bradley Tusk Scantron discipline: focus warm follow-up on persuadable folks instead of preaching to the choir.</p>
+        </div>
+        <span id="ringPrivacyNotice" class="badge b-fence"></span>
+      </div>
+      <div id="fenceList" style="margin-top:14px;"></div>
+    </div>
+  </section>
+
+  <!-- TAB 4: INTERACTIVE MAP & WALK ARROWS -->
+  <section id="tab-maps" class="tab-pane">
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0;">Interactive Street Map, Staging Areas &amp; Arrow Walk Route</h2>
+          <p class="small" style="margin:0;">Real street-following walking arrows (OSRM) + offline fallback &bull; Purple &#9670; = Staging HQ &bull; Amber &#9888; = Live Field Note</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn" id="optimizeWalkBtn">Optimize Shortest Walk</button>
+          <a class="btn sec" href="/print/walk-map" target="_blank" style="text-decoration:none;">Print Arrow Walk Sheet</a>
+        </div>
+      </div>
+
+      <div class="map-shell" id="mapShell">
+        <div class="map-hud">
+          <button id="zoomInBtn">+ Zoom</button>
+          <button id="zoomOutBtn">- Zoom</button>
+          <button id="resetMapBtn">Reset</button>
+          <button id="addStopModeBtn">+ Add Stop</button>
+          <button id="addStagingModeBtn">+ Add Staging</button>
+          <button id="addNoteModeBtn">+ Drop Field Note</button>
+        </div>
+        <div class="map-layer" id="mapLayer">
+          <canvas id="tileCanvas" style="position:absolute;inset:0;width:100%;height:100%;"></canvas>
+          <svg id="mapSvg" style="position:absolute;inset:0;width:100%;height:100%;"></svg>
+        </div>
+        <div class="map-legend">
+          <strong style="color:#166534;">&#9679; With Us</strong> &nbsp;
+          <strong style="color:#d97706;">&#9679; On Fence</strong> &nbsp;
+          <strong style="color:#991b1b;">&#9679; Hard No</strong> &nbsp;
+          <strong style="color:#6b21a8;">&#9670; Staging HQ</strong> &nbsp;
+          <strong style="color:#b45309;">&#9888; Field Note</strong>
+        </div>
+      </div>
+
+      <div id="turnByTurnBar" class="card soft" style="margin-bottom:14px;padding:12px 16px;"></div>
+
+      <div class="grid-2">
+        <div class="card soft" style="margin-bottom:0;">
+          <h3 id="selectedMapTitle">Click any pin, staging HQ, or field note on the map</h3>
+          <div id="selectedMapDetail" class="small">Use the top-left map buttons to drop a new Stop, Staging Area, or Traffic/Field Note directly onto the street map.</div>
+          <hr style="border:none;border-top:1px solid #e5dfd5;margin:12px 0;">
+          <h3>Post Live Activity Note (Traffic / Parking / Room)</h3>
+          <select id="noteCat" class="field">
+            <option value="traffic">Traffic / Road Alert</option>
+            <option value="parking">Parking / Transit</option>
+            <option value="venue">Room / Entrance Change</option>
+            <option value="weather">Weather / Safety</option>
+            <option value="general">General Field Note</option>
+          </select>
+          <input id="noteMsg" placeholder="e.g. Heavy traffic on Hempstead Tpke — use back lot!" />
+          <button class="btn amber" id="postNoteBtn">Post Live Alert to Group</button>
+        </div>
+        <div class="card soft" style="margin-bottom:0;">
+          <h3 id="walkRouteTitle">Walk Route Stops</h3>
+          <div id="walkStopsList"></div>
+        </div>
+      </div>
+
+      <div class="card" id="publicSafetyCard" style="margin-top:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <h3 style="margin:0;">Live Official Weather &amp; Public Safety Feeds</h3>
+            <p class="small" style="margin:2px 0 0;">Official public feeds &amp; links only &mdash; zero unauthorized police scanner scraping.</p>
+          </div>
+          <button class="btn soft" id="refreshNwsBtn" style="padding:5px 11px;font-size:0.8rem;">Refresh NWS Alerts</button>
+        </div>
+        <div class="grid-2" style="margin-top:12px;margin-bottom:0;">
+          <div class="card soft" style="margin-bottom:0;">
+            <h4 style="margin:0 0 8px;">National Weather Service (Auto by Pack GPS)</h4>
+            <div id="nwsAlertsBox" class="small">Checking live NWS alerts...</div>
+          </div>
+          <div class="card soft" style="margin-bottom:0;">
+            <h4 style="margin:0 0 8px;">511 Traffic, County OEM &amp; Custom Public Feeds</h4>
+            <div id="publicFeedsList"></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
+              <input id="feedLabel" placeholder="Feed name (e.g. Town OEM)" style="flex:1;min-width:130px;margin:0;" />
+              <select id="feedKind" class="field" style="width:auto;margin:0;">
+                <option value="traffic_511">511 Traffic</option>
+                <option value="county_oem">County OEM</option>
+                <option value="weather">Weather</option>
+              </select>
+              <input id="feedUrl" placeholder="https://..." style="flex:1.4;min-width:160px;margin:0;" />
+              <button class="btn sec" id="addFeedBtn">Add Feed</button>
+            </div>
+            <p id="feedErrorMsg" class="small" style="color:var(--red);margin:6px 0 0;"></p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: SPEAK-UP TELEPROMPTER -->
+  <section id="tab-speak" class="tab-pane">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Local Hearing Rules &amp; 3-Part Script Builder</h2>
+        <div id="targetRulesBox" class="card warn" style="margin:8px 0 12px;"></div>
+        <label class="lbl">1. Who I Am (Name / Neighborhood)</label>
+        <input id="spWho" value="Hi, I'm a local resident and volunteer." />
+        <label class="lbl">2. What I've Seen (Real Evidence)</label>
+        <input id="spSeen" value="Our community needs fair, transparent local action that listens to residents." />
+        <label class="lbl">3. What I Ask You to Vote For</label>
+        <input id="spAsk" value="Please support our proposal and put a clear next date on the public record." />
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn" id="loadTeleBtn">Load Into Teleprompter</button>
+          <button class="btn sec" id="aiCoachScriptBtn">AI Coach My Script</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Walk-Up Microphone Teleprompter (Airplane-Mode Ready)</h2>
+        <div class="teleprompter-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span id="teleClock" style="font-size:1.5rem;font-weight:800;">03:00</span>
+            <div style="display:flex;gap:8px;">
+              <button class="btn green" id="startTimerBtn">Start Timer</button>
+              <button class="btn soft" id="resetTimerBtn">Reset</button>
+            </div>
+          </div>
+          <div class="timer-bar-wrap" style="margin-top:10px;">
+            <div class="timer-bar" id="teleBar"></div>
+          </div>
+          <div class="tele-text" id="teleDisplay">Tap "Load Into Teleprompter" to practice your testimony.</div>
+          <button class="btn" id="iSpokeBtn" style="width:100%;">I Spoke! Log Public Testimony</button>
+          <p id="spokeConfirm" class="small" style="color:#86efac;margin-top:8px;"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 6: RING 3 VAULT & ANTI-SPY -->
+  <section id="tab-vault" class="tab-pane">
+    <div id="vaultBlockedNotice" class="card warn" style="display:none;">
+      <h3>Ring 3 &amp; 4 Locked</h3>
+      <p>You are currently previewing <strong>Ring 1 or Ring 2</strong>. Switch the top-right preview selector to <strong>Ring 3 Core</strong> or <strong>Ring 4 Steward</strong> to inspect the anti-spy vault, watermarks, and 2-of-3 Split-Key backup.</p>
+    </div>
+
+    <div id="vaultContent">
+      <div class="card warn">
+        <strong>WHO WILL SEE THIS BANNER:</strong>
+        <span id="audienceBanner">CORE &amp; STEWARDS ONLY (Ring 3+ Native App — Zero public/stranger access)</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card purple">
+          <h3>Ring 3 Strategy Briefs (Hold-to-View + Watermark + Canary Phrasing)</h3>
+          <p class="small">In production, Ring 3 never opens in web browsers — native iOS/Android apps enforce Android <code>FLAG_SECURE</code> blackout + iOS quiet 2-Steward screenshot alerts.</p>
+          <button class="btn sec" id="holdRevealBtn">Hold / Toggle Reveal Brief</button>
+          <div id="briefsBox"></div>
+        </div>
+
+        <div class="card">
+          <h3>Anti-Spy Controls &amp; 2-of-3 Split-Key Backup</h3>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+            <button class="btn" id="newInviteBtn">Create 10-Min Single-Use Vouch Invite</button>
+            <button class="btn soft" id="exportApproveBtn">Tap 2-Steward Roster Export</button>
+            <button class="btn sec" id="splitKeyBtn">Generate 2-of-3 Split-Key Shares</button>
+          </div>
+          <div id="vaultResultBox" class="card soft" style="display:none;margin-bottom:12px;"></div>
+          <h3>Steward-Only Audit Log</h3>
+          <div id="auditLogBox" class="small"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 7: PULSE & REPORTS -->
+  <section id="tab-pulse" class="tab-pane">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Safe Workload &amp; Confidence Pulse</h2>
+        <p class="small">Structured operational sliders only — zero clinical or crisis text traps.</p>
+        <label class="lbl">Your Name / Handle</label>
+        <input id="pHandle" value="Maya-11thGrade" />
+        <label class="lbl">Task Workload (1 = Room for more, 2 = Just right, 3 = Overloaded — send backup!)</label>
+        <input id="pLoad" type="range" min="1" max="3" value="2" />
+        <label class="lbl">Civic Readiness / Confidence (1 to 5)</label>
+        <input id="pReady" type="range" min="1" max="5" value="4" />
+        <label style="display:flex;align-items:center;gap:8px;margin:8px 0;">
+          <input type="checkbox" id="pRest" style="width:18px;height:18px;margin:0;" />
+          <span><strong>Rest Switch:</strong> Pause my tasks this week &amp; keep me on the Möbius track</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;margin:8px 0;">
+          <input type="checkbox" id="pBackup" style="width:18px;height:18px;margin:0;" />
+          <span><strong>Need Backup:</strong> Quietly flag a facilitator to split this shift</span>
+        </label>
+        <button class="btn" id="pulseBtn">Submit Weekly Pulse</button>
+        <div id="pulseRecentBox" style="margin-top:12px;"></div>
+      </div>
+
+      <div class="card">
+        <h2>1-Click Printable Reports &amp; Clean Exports</h2>
+        <p class="small">Every report prints ONLY logged facts (zero minor PII, honest tax-status rules).</p>
+        <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;">
+          <a class="btn" href="/print/impact-report" target="_blank" style="text-decoration:none;text-align:center;">Open 1-Click Anonymized Impact Report</a>
+          <a class="btn sec" href="/print/action-sheet" target="_blank" style="text-decoration:none;text-align:center;">Open 1-Page Grassroots Action Sheet PDF</a>
+          <a class="btn soft" href="/print/flyer" target="_blank" style="text-decoration:none;text-align:center;">Open Bilingual Paper + QR Flyer</a>
+          <a class="btn soft" href="/print/walk-map" target="_blank" style="text-decoration:none;text-align:center;">Open Dummy-Proof Arrow Walk Map Sheet</a>
+          <a id="donateLinkBtn" class="btn green" href="#" target="_blank" style="text-decoration:none;text-align:center;">Open External Donate Link (Zeffy / Club)</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 8: LOCAL AI COACH (BOTH SIDES) -->
+  <section id="tab-ai" class="tab-pane">
+    <div class="card purple">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div>
+          <h2 style="margin:0;">Small Privacy-First Local AI Coach (Both Sides)</h2>
+          <p class="small" style="margin:0;">Zero cloud PII &bull; Auto-strips emails &amp; phone numbers &bull; Works 100% offline or with your local LLM</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <span class="badge b-with" id="aiEngineBadge">Offline Rust Coach Ready</span>
+          <button class="btn soft" id="aiQuickRemoveBtn" style="padding:5px 10px;font-size:0.78rem;">1-Tap Turn Off</button>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;margin:14px 0 10px;flex-wrap:wrap;">
+        <button class="btn" id="aiSideVolBtn">Volunteer / Member Coach</button>
+        <button class="btn soft" id="aiSideOrgBtn">Organizer / Steward Ops (Ring 3/4)</button>
+      </div>
+
+      <div id="aiVolButtons" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <button class="btn soft" onclick="runAi('volunteer','coach_testimony')">Coach My Testimony</button>
+        <button class="btn soft" onclick="runAi('volunteer','practice_objection')">Practice Tough Objection</button>
+        <button class="btn soft" onclick="runAi('volunteer','plain_language_check')">Simplify Flyer Language</button>
+      </div>
+
+      <div id="aiOrgButtons" style="display:none;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <button class="btn soft" onclick="runAi('organizer','analyze_on_the_fence')">Build Tomorrow's On-the-Fence Plan</button>
+        <button class="btn soft" onclick="runAi('organizer','draft_railroad_or_twist')">Draft 24h Railroad Ask &amp; Twist</button>
+        <button class="btn soft" onclick="runAi('organizer','draft_grant_narrative')">Write Zero-Fluff Funder Paragraph</button>
+      </div>
+
+      <label class="lbl">Your Draft, Question, or Field Notes (PII auto-redacted)</label>
+      <textarea id="aiPrompt" rows="3" placeholder="Paste your 3-minute speech draft, a neighbor objection, or rough meeting notes..."></textarea>
+
+      <div id="aiOutputBox" class="card" style="display:none;margin-top:12px;">
+        <h3 id="aiHeadline"></h3>
+        <p id="aiReply"></p>
+        <ul id="aiBullets"></ul>
+        <p id="aiPrivacy" class="small"></p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+let STATE = null;
+let OFFLINE_SIM = false;
+let MAP_PAN = { x: 0, y: 0 };
+let MAP_ZOOM_DELTA = 0;
+let MAP_MODE = 'pan'; // 'pan' | 'stop' | 'staging' | 'note'
+let TELE_SECS = 180;
+let TELE_MAX = 180;
+let TELE_TIMER = null;
+const TILE_CACHE = {};
+const OSRM_CACHE = {};
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+// Tab switching
+document.querySelectorAll('#tabNav button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#tabNav button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+    if (btn.dataset.tab === 'maps') drawInteractiveMap();
+  });
+});
+
+// Offline queue helpers
+function getQueue() { return JSON.parse(localStorage.getItem('go_offline_queue') || '[]'); }
+function setQueue(q) {
+  localStorage.setItem('go_offline_queue', JSON.stringify(q));
+  const b = document.getElementById('queueBadge');
+  b.style.display = q.length ? '' : 'none';
+  b.textContent = q.length + ' queued';
+}
+
+async function apiPost(url, body) {
+  if (OFFLINE_SIM || !navigator.onLine) {
+    const q = getQueue();
+    q.push({ url, body });
+    setQueue(q);
+    return { queued: true };
+  }
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  return res.json();
+}
+
+async function flushQueue() {
+  const q = getQueue();
+  if (!q.length || OFFLINE_SIM || !navigator.onLine) return;
+  const rem = [];
+  for (const item of q) {
+    try {
+      await fetch(item.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(item.body)
+      });
+    } catch (_) { rem.push(item); }
+  }
+  setQueue(rem);
+}
+
+document.getElementById('offlineToggleBtn').addEventListener('click', async () => {
+  OFFLINE_SIM = !OFFLINE_SIM;
+  const btn = document.getElementById('offlineToggleBtn');
+  btn.textContent = OFFLINE_SIM ? 'OFFLINE MODE (Tap to Reconnect)' : 'Go Offline (Test)';
+  btn.style.background = OFFLINE_SIM ? '#b45309' : '#292524';
+  if (!OFFLINE_SIM) {
+    await flushQueue();
+    await loadState();
+  }
+  drawInteractiveMap();
+});
+
+document.getElementById('cleanSignoutBtn').addEventListener('click', () => {
+  localStorage.clear();
+  sessionStorage.clear();
+  setQueue([]);
+  syncAiOptInUi();
+  renderAll();
+  alert('Clean Sign-Out complete: local browser cache & drafts wiped for the next volunteer.');
+});
+
+async function loadState() {
+  const ring = document.getElementById('ringPreview').value;
+  const res = await fetch('/api/state?ring=' + encodeURIComponent(ring));
+  STATE = await res.json();
+  renderAll();
+}
+
+document.getElementById('packSelect').addEventListener('change', async (e) => {
+  MAP_PAN = { x: 0, y: 0 };
+  MAP_ZOOM_DELTA = 0;
+  await fetch('/api/pack/switch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pack_id: e.target.value })
+  });
+  await loadState();
+});
+
+document.getElementById('ringPreview').addEventListener('change', loadState);
+
+function renderAll() {
+  if (!STATE) return;
+  const p = STATE.pack;
+  document.getElementById('packSelect').value = p.id;
+  document.getElementById('orgSubtitle').textContent = `${p.name} • ${p.place} • ${p.languages.join(' / ')}`;
+  const mb = document.getElementById('modeBadge');
+  if (p.org_mode === 'charity501c3') {
+    mb.textContent = p.ein_verified ? '501(c)(3) Verified' : '501(c)(3) Safe Mode (EIN Unverified)';
+    mb.className = 'pill c3';
+  } else {
+    mb.textContent = p.org_mode.toUpperCase() + ' Mode';
+    mb.className = 'pill club';
+  }
+  document.getElementById('donateLinkBtn').href = p.donate_url || '#';
+
+  // Loops
+  const active = STATE.loops.find(l => l.status === 'active') || STATE.loops[0];
+  const past = STATE.loops.filter(l => l.id !== (active && active.id));
+  const rBanner = document.getElementById('railroadBanner');
+  if (active && active.rhythm === 'railroad_urgent') {
+    rBanner.style.display = 'block';
+    document.getElementById('railroadText').textContent = `${active.title} — Due ${active.action_date} — ${active.ask}`;
+  } else {
+    rBanner.style.display = 'none';
+  }
+
+  document.getElementById('activeLoopBox').innerHTML = active ? `
+    <p><strong>Loop #${active.loop_number}: ${active.title}</strong> (${active.rhythm})</p>
+    <p><strong>Action Date:</strong> ${active.action_date} &bull; <strong>Stage:</strong> ${active.evidence_stage}/5</p>
+    <p><strong>Ask:</strong> ${active.ask}</p>
+    <p class="small">Owner: ${active.owner} &bull; Backup: ${active.backup}</p>
+  ` : '<p>No active loop.</p>';
+
+  document.getElementById('campaignBox').innerHTML = (STATE.campaigns || []).map(c => `
+    <p><strong>${c.title}</strong></p>
+    <p class="small">Target: ${c.target_name}</p>
+    <p>${c.goal_sentence}</p>
+  `).join('');
+
+  document.getElementById('pastLoopsBox').innerHTML = past.length ? past.map(l => `
+    <div class="row-item">
+      <div><strong>Loop #${l.loop_number}: ${l.title}</strong><br><span class="small">Learned: ${l.twist_learned || '—'}</span></div>
+      <span class="badge b-with">${l.status}</span>
+    </div>
+  `).join('') : '<p class="small">Close Loop #1 via the Möbius Twist Gate to see the Hand-Off Binder history grow.</p>';
+
+  // Districts dropdown + Allies
+  document.getElementById('ciDistrict').innerHTML = (p.districts || []).map(d => `<option value="${d.name}">${d.name}</option>`).join('');
+  document.getElementById('alliesBox').innerHTML = (p.verified_allies || []).map(a => `
+    <div class="row-item"><div><strong>${a.name}</strong><br><span class="small">${a.role} &bull; ${a.location}</span></div></div>
+  `).join('');
+
+  // Live Active Field Notes Bar
+  const notes = STATE.activity_notes || [];
+  const alertsBar = document.getElementById('liveAlertsBar');
+  const ringNum = parseInt(document.getElementById('ringPreview').value, 10);
+  if (notes.length) {
+    alertsBar.style.display = 'block';
+    alertsBar.innerHTML = notes.map(n => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:2px 0;">
+        <span><strong style="color:#92400e;text-transform:uppercase;">&#9888; ${n.category}:</strong> ${n.message} <span class="small">(${n.author})</span></span>
+        ${ringNum >= 2 ? `<button class="btn soft" style="padding:3px 9px;font-size:0.76rem;" onclick="resolveNote('${n.id}')">Clear</button>` : ''}
+      </div>
+    `).join('');
+  } else {
+    alertsBar.style.display = 'none';
+  }
+
+  const anon = !!p.anonymous_mode;
+  const anonBtn = document.getElementById('anonModeBtn');
+  anonBtn.textContent = anon ? 'Identity: 100% Anonymous' : 'Identity: Standard';
+  anonBtn.style.background = anon ? '#6b21a8' : '#292524';
+  anonBtn.style.borderColor = anon ? '#d8b4fe' : '#44403c';
+  document.getElementById('ciContactWrap').style.display = anon ? 'none' : 'block';
+  document.getElementById('anonCheckinBanner').style.display = anon ? 'block' : 'none';
+  if (anon) {
+    let pass = localStorage.getItem('go_anon_pass');
+    if (!pass) {
+      const seg = () => String(Math.floor(1000 + Math.random() * 9000));
+      pass = `${seg()}-${seg()}-${seg()}-${seg()}`;
+      localStorage.setItem('go_anon_pass', pass);
+    }
+    document.getElementById('anonPassCode').textContent = pass;
+  }
+  document.getElementById('anonModeStatus').textContent = anon
+    ? 'Current Org Setting: 100% Anonymous / Zero-PII Mode is ON.'
+    : 'Current Org Setting: Standard Mode (encrypted optional contact).';
+  document.getElementById('toggleAnonModeBtn').textContent = anon
+    ? 'Switch Back to Standard Mode'
+    : 'Switch to 100% Anonymous Mode';
+  document.getElementById('toggleAnonModeBtn').className = anon ? 'btn soft' : 'btn';
+
+  // On-the-Fence Queue
+  document.getElementById('ringPrivacyNotice').textContent = anon
+    ? '100% Anonymous Mode: Zero PII Stored on Server'
+    : (ringNum >= 3 ? 'Ring 3/4: Decrypted Contacts Visible' : 'Ring 1/2: Contacts Redacted');
+  const localNicks = getLocalNicknames();
+  const sorted = [...STATE.people].sort((a, b) => (a.stance === 'on_the_fence' ? -1 : 1));
+  document.getElementById('fenceList').innerHTML = sorted.map(person => {
+    const cls = person.stance === 'with_us' ? 'b-with' : person.stance === 'hard_no' ? 'b-no' : 'b-fence';
+    const contactLine = person.contact_info ? ` &bull; ${person.contact_info}` : '';
+    const nick = ringNum >= 3 ? localNicks[person.id] : '';
+    const nickBadge = nick
+      ? ` <span class="badge" style="background:var(--purple-bg);color:var(--purple);border:1px solid #d8b4fe;" title="Saved ONLY on this device — never uploaded">Local only: ${escapeHtml(nick)}</span>`
+      : '';
+    const safeHandle = person.handle_or_name.replace(/'/g, '');
+    return `<div class="row-item">
+      <div>
+        <strong>${person.handle_or_name}</strong> <span class="badge ${cls}">${person.stance.replace(/_/g,' ')}</span>${nickBadge}
+        <div class="small">Ring ${person.trust_ring} &bull; ${person.district}${contactLine}${person.rest_mode ? ' &bull; ON REST LOOP' : ''}</div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn green" style="padding:5px 9px;font-size:0.78rem;" onclick="setStance('${person.id}','with_us')">With Us</button>
+        <button class="btn amber" style="padding:5px 9px;font-size:0.78rem;" onclick="setStance('${person.id}','on_the_fence')">On Fence</button>
+        <button class="btn red" style="padding:5px 9px;font-size:0.78rem;" onclick="setStance('${person.id}','hard_no')">Hard No</button>
+        ${ringNum >= 3 ? `<button class="btn soft" style="padding:5px 9px;font-size:0.78rem;" onclick="editLocalNickname('${person.id}','${safeHandle}')">Tag Locally</button><button class="btn soft" style="padding:5px 9px;font-size:0.78rem;" onclick="kickMember('${person.id}')">Kick &rarr; R1</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+
+  // Hearing Rules + Teleprompter
+  const t = (p.targets || [])[0];
+  if (t) {
+    TELE_MAX = t.speech_limit_secs || 180;
+    if (!TELE_TIMER) { TELE_SECS = TELE_MAX; updateClockDisplay(); }
+    document.getElementById('targetRulesBox').innerHTML = `
+      <strong>${t.name}</strong><br>
+      <span class="small">${t.location} &bull; ${t.meeting_schedule}</span><br>
+      <span class="small">${t.speaking_rules} (Timer: ${Math.floor(TELE_MAX/60)} min)</span>
+    `;
+  }
+
+  // Walk Route List + Turn-by-Turn Cue Bar + Map
+  const route = (STATE.walk_routes || [])[0];
+  if (route) {
+    document.getElementById('walkRouteTitle').textContent = route.title;
+    document.getElementById('walkStopsList').innerHTML = route.stops.map(s => {
+      const cls = s.stance === 'with_us' ? 'b-with' : s.stance === 'hard_no' ? 'b-no' : 'b-fence';
+      return `<div class="row-item">
+        <div><strong>#${s.order} ${s.label}</strong> <span class="badge ${cls}">${s.stance.replace(/_/g,' ')}</span><br><span class="small">${s.address}</span></div>
+        <div style="display:flex;gap:4px;">
+          <button class="btn soft" style="padding:4px 8px;font-size:0.75rem;" onclick="moveStop('${route.id}','${s.id}',-1)">&#8593;</button>
+          <button class="btn soft" style="padding:4px 8px;font-size:0.75rem;" onclick="moveStop('${route.id}','${s.id}',1)">&#8595;</button>
+          <button class="btn soft" style="padding:4px 9px;font-size:0.75rem;" onclick="selectStop('${s.id}')">Inspect</button>
+        </div>
+      </div>`;
+    }).join('');
+    renderTurnByTurnBar(route);
+  }
+  drawInteractiveMap();
+  renderPublicFeeds();
+  loadNwsAlerts();
+
+  // Ring 3 Vault
+  const vBlocked = document.getElementById('vaultBlockedNotice');
+  const vContent = document.getElementById('vaultContent');
+  if (ringNum < 3) {
+    vBlocked.style.display = 'block';
+    vContent.style.display = 'none';
+  } else {
+    vBlocked.style.display = 'none';
+    vContent.style.display = 'block';
+    document.getElementById('briefsBox').innerHTML = (STATE.ring3_briefs || []).map(b => `
+      <div class="brief-box" id="brief-${b.id}">
+        <div class="watermark">${b.watermark}</div>
+        <h4>${b.title}</h4>
+        <div class="brief-blur"><p>${b.rendered_body}</p><p class="small">Canary Variant: <code>${b.canary_variant}</code> &bull; ${b.native_enforcement}</p></div>
+      </div>
+    `).join('');
+    document.getElementById('auditLogBox').innerHTML = (STATE.audit_log || []).map(a => `
+      <div style="padding:4px 0;border-bottom:1px solid #e5dfd5;"><strong>${a.event_type}</strong>: ${a.detail}</div>
+    `).join('');
+  }
+
+  document.getElementById('ringPreview').value && renderOrgDashboard(ringNum);
+  // Pulses
+  document.getElementById('pulseRecentBox').innerHTML = (STATE.pulses || []).slice(0, 5).map(x => `
+    <div class="row-item">
+      <span><strong>${x.person_handle}</strong>: Load ${x.workload}/3, Ready ${x.readiness}/5 ${x.rest_switch ? '(REST)' : ''} ${x.need_backup ? '(BACKUP REQUESTED)' : ''}</span>
+    </div>
+  `).join('');
+}
+
+// Actions
+async function setStance(id, stance) {
+  await apiPost(`/api/people/${id}/stance`, { stance });
+  await loadState();
+}
+async function kickMember(id) {
+  await apiPost(`/api/people/${id}/ring`, { new_ring: 1, actor: 'Steward' });
+  await loadState();
+}
+
+document.getElementById('checkinBtn').addEventListener('click', async () => {
+  const handle = document.getElementById('ciHandle').value.trim() || 'Newcomer-QR';
+  const res = await apiPost('/api/checkin', {
+    handle,
+    contact: document.getElementById('ciContact').value.trim(),
+    district: document.getElementById('ciDistrict').value,
+    role_tag: document.getElementById('ciRole').value,
+    stance: document.getElementById('ciStance').value
+  });
+  document.getElementById('ciHandle').value = '';
+  document.getElementById('ciContact').value = '';
+  if (res.queued) alert('Offline: Check-in saved on your device and queued for sync!');
+  else await loadState();
+});
+
+document.getElementById('launchRailroadBtn').addEventListener('click', async () => {
+  await apiPost('/api/loops/railroad', {
+    title: 'URGENT: Surprise Board Vote Tomorrow Night!',
+    ask: 'Show up at 6:30 PM with 3-minute testimony & pack the room.',
+    owner: 'Rapid Response Lead'
+  });
+  await loadState();
+});
+
+document.getElementById('twistSubmitBtn').addEventListener('click', async () => {
+  const active = STATE.loops.find(l => l.status === 'active');
+  if (!active) return;
+  const res = await apiPost(`/api/loops/${active.id}/twist`, {
+    asked: document.getElementById('twAsked').value.trim(),
+    target_response: document.getElementById('twResp').value.trim(),
+    learned: document.getElementById('twLearned').value.trim(),
+    next_title: '',
+    next_owner: document.getElementById('twOwner').value.trim(),
+    next_backup: 'Backup Mentor',
+    next_check_date: document.getElementById('twDate').value,
+    evidence_stage: parseInt(document.getElementById('twStage').value, 10)
+  });
+  if (res.error) alert(res.error);
+  else await loadState();
+});
+
+// Teleprompter
+function updateClockDisplay() {
+  const m = String(Math.floor(TELE_SECS / 60)).padStart(2, '0');
+  const s = String(TELE_SECS % 60).padStart(2, '0');
+  document.getElementById('teleClock').textContent = `${m}:${s}`;
+  const pct = Math.max(0, (TELE_SECS / TELE_MAX) * 100);
+  const bar = document.getElementById('teleBar');
+  bar.style.width = pct + '%';
+  bar.style.background = TELE_SECS <= 10 ? '#ef4444' : TELE_SECS <= 30 ? '#f59e0b' : '#22c55e';
+}
+document.getElementById('loadTeleBtn').addEventListener('click', () => {
+  document.getElementById('teleDisplay').textContent =
+    `${document.getElementById('spWho').value} ${document.getElementById('spSeen').value} ${document.getElementById('spAsk').value}`;
+});
+document.getElementById('startTimerBtn').addEventListener('click', () => {
+  if (TELE_TIMER) { clearInterval(TELE_TIMER); TELE_TIMER = null; document.getElementById('startTimerBtn').textContent = 'Start Timer'; return; }
+  document.getElementById('startTimerBtn').textContent = 'Pause';
+  TELE_TIMER = setInterval(() => {
+    if (TELE_SECS > 0) { TELE_SECS--; updateClockDisplay(); }
+    else { clearInterval(TELE_TIMER); TELE_TIMER = null; }
+  }, 1000);
+});
+document.getElementById('resetTimerBtn').addEventListener('click', () => {
+  if (TELE_TIMER) { clearInterval(TELE_TIMER); TELE_TIMER = null; }
+  document.getElementById('startTimerBtn').textContent = 'Start Timer';
+  TELE_SECS = TELE_MAX;
+  updateClockDisplay();
+});
+document.getElementById('iSpokeBtn').addEventListener('click', async () => {
+  const res = await apiPost('/api/testimony/log', { speaker: 'Volunteer Speaker' });
+  document.getElementById('spokeConfirm').textContent = `Logged! Total testimonies in this pod: ${res.testimonies_logged || 'queued'}`;
+});
+
+// Ring 3 Vault Actions
+document.getElementById('holdRevealBtn').addEventListener('click', () => {
+  document.querySelectorAll('.brief-box').forEach(b => b.classList.toggle('revealed'));
+});
+document.getElementById('newInviteBtn').addEventListener('click', async () => {
+  const res = await apiPost('/api/invites', { target_ring: 2, created_by: 'Steward' });
+  const box = document.getElementById('vaultResultBox');
+  box.style.display = 'block';
+  box.innerHTML = `<strong>Single-Use 10-Min Vouch Code:</strong> <code>${res.code}</code> (Expires: ${res.expires_at})`;
+  await loadState();
+});
+document.getElementById('exportApproveBtn').addEventListener('click', async () => {
+  const res = await apiPost('/api/export/request', { steward_name: 'Steward' });
+  const box = document.getElementById('vaultResultBox');
+  box.style.display = 'block';
+  box.innerHTML = res.unlocked
+    ? '<strong>2/2 Steward Approvals Met!</strong> Encrypted roster export unlocked and logged.'
+    : `<strong>Export Approval ${res.approvals}/2 recorded.</strong> Second Steward must tap Approve to unlock.`;
+  await loadState();
+});
+document.getElementById('splitKeyBtn').addEventListener('click', async () => {
+  const res = await apiPost('/api/backup/split-key', {});
+  const box = document.getElementById('vaultResultBox');
+  box.style.display = 'block';
+  box.innerHTML = '<strong>2-of-3 Split-Key Recovery Shares (Give 1 to each Steward):</strong><br>' +
+    (res.shares || []).map(s => `<code style="display:block;margin-top:4px;word-break:break-all;">${s}</code>`).join('');
+});
+
+document.getElementById('pulseBtn').addEventListener('click', async () => {
+  await apiPost('/api/pulse', {
+    person_handle: document.getElementById('pHandle').value.trim() || 'Volunteer',
+    workload: parseInt(document.getElementById('pLoad').value, 10),
+    readiness: parseInt(document.getElementById('pReady').value, 10),
+    rest_switch: document.getElementById('pRest').checked,
+    need_backup: document.getElementById('pBackup').checked
+  });
+  await loadState();
+});
+
+// ================= INTERACTIVE PAN/ZOOM MAP ENGINE (OSRM STREETS + OSM TILES + OFFLINE FALLBACK) =================
+function haversineM(lat1, lng1, lat2, lng2) {
+  const R = 6371000, dLat = (lat2 - lat1) * Math.PI / 180, dLng = (lng2 - lng1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+function bearingLbl(lat1, lng1, lat2, lng2) {
+  const dLng = (lng2 - lng1) * Math.PI / 180;
+  const y = Math.sin(dLng) * Math.cos(lat2 * Math.PI / 180);
+  const x = Math.cos(lat1 * Math.PI / 180) * Math.sin(lat2 * Math.PI / 180) - Math.sin(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.cos(dLng);
+  const deg = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  return ['N','NE','E','SE','S','SW','W','NW'][Math.floor((deg + 22.5) / 45) % 8];
+}
+function renderTurnByTurnBar(route) {
+  const bar = document.getElementById('turnByTurnBar');
+  if (!route || route.stops.length < 2) { bar.innerHTML = '<strong>Turn-by-Turn Walk Cues:</strong> Add 2+ stops to see walking legs.'; return; }
+  let totalM = 0;
+  const legs = [];
+  for (let i = 1; i < route.stops.length; i++) {
+    const a = route.stops[i - 1], b = route.stops[i];
+    const m = haversineM(a.lat, a.lng, b.lat, b.lng);
+    totalM += m;
+    const mins = Math.max(1, Math.round(m / 80));
+    legs.push(`<strong>#${a.order}&rarr;#${b.order}</strong> ${bearingLbl(a.lat, a.lng, b.lat, b.lng)} ~${(m/1609.34).toFixed(2)}mi (${mins}m)`);
+  }
+  bar.innerHTML = `<strong>Walk Summary (~${(totalM/1609.34).toFixed(2)} mi / ${Math.max(1, Math.round(totalM/80))} min):</strong> ${legs.join(' &bull; ')}`;
+}
+
+async function fetchOsrmRoute(route) {
+  if (!route || route.stops.length < 2 || OFFLINE_SIM || !navigator.onLine) return null;
+  const key = route.id + ':' + route.stops.map(s => `${s.order}:${s.lat.toFixed(4)},${s.lng.toFixed(4)}`).join('|');
+  if (OSRM_CACHE[key]) return OSRM_CACHE[key];
+  try {
+    const coords = route.stops.map(s => `${s.lng},${s.lat}`).join(';');
+    const res = await fetch(`https://router.project-osrm.org/route/v1/foot/${coords}?overview=full&geometries=geojson`);
+    const data = await res.json();
+    const geom = data && data.routes && data.routes[0] && data.routes[0].geometry && data.routes[0].geometry.coordinates;
+    if (geom && geom.length) { OSRM_CACHE[key] = geom; drawInteractiveMap(); return geom; }
+  } catch (_) {}
+  return null;
+}
+
+function lon2x(lon, z) { return ((lon + 180) / 360) * Math.pow(2, z) * 256; }
+function lat2y(lat, z) {
+  const rad = lat * Math.PI / 180;
+  return ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * Math.pow(2, z) * 256;
+}
+function x2lon(x, z) { return (x / (Math.pow(2, z) * 256)) * 360 - 180; }
+function y2lat(y, z) {
+  const n = Math.PI - (2 * Math.PI * y) / (Math.pow(2, z) * 256);
+  return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+}
+
+function getMapTransform() {
+  const p = STATE.pack;
+  const z = Math.max(10, Math.min(16, (p.map_zoom || 12) + MAP_ZOOM_DELTA));
+  const shell = document.getElementById('mapShell');
+  const w = shell.clientWidth || 800;
+  const h = shell.clientHeight || 430;
+  const cx = lon2x(p.map_center_lng, z) - MAP_PAN.x;
+  const cy = lat2y(p.map_center_lat, z) - MAP_PAN.y;
+  return { z, w, h, cx, cy, topLeftX: cx - w / 2, topLeftY: cy - h / 2 };
+}
+
+function drawInteractiveMap() {
+  if (!STATE) return;
+  const canvas = document.getElementById('tileCanvas');
+  const svg = document.getElementById('mapSvg');
+  const { z, w, h, topLeftX, topLeftY } = getMapTransform();
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ebe6dc';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = '#d8d0c3';
+  ctx.lineWidth = 1;
+  for (let gx = (-topLeftX % 64); gx < w; gx += 64) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke(); }
+  for (let gy = (-topLeftY % 64); gy < h; gy += 64) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke(); }
+
+  if (!OFFLINE_SIM && navigator.onLine) {
+    const xStart = Math.floor(topLeftX / 256), xEnd = Math.floor((topLeftX + w) / 256);
+    const yStart = Math.floor(topLeftY / 256), yEnd = Math.floor((topLeftY + h) / 256);
+    for (let tx = xStart; tx <= xEnd; tx++) {
+      for (let ty = yStart; ty <= yEnd; ty++) {
+        const key = `${z}/${tx}/${ty}`;
+        const px = tx * 256 - topLeftX, py = ty * 256 - topLeftY;
+        if (TILE_CACHE[key] && TILE_CACHE[key].complete && TILE_CACHE[key].naturalWidth > 0) {
+          ctx.drawImage(TILE_CACHE[key], px, py);
+        } else if (!TILE_CACHE[key]) {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => drawInteractiveMap();
+          img.src = `https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`;
+          TILE_CACHE[key] = img;
+        }
+      }
+    }
+  } else {
+    ctx.fillStyle = '#92400e';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText('OFFLINE VECTOR GRID ACTIVE — ZERO CELL SIGNAL NEEDED', 14, h - 42);
+  }
+
+  let svgHtml = '';
+  // Compass Rose
+  svgHtml += `<g transform="translate(${w - 34}, 36)"><circle cx="0" cy="0" r="18" fill="rgba(255,255,255,0.92)" stroke="#1b1a18" stroke-width="1.5"/><text x="0" y="-6" text-anchor="middle" font-size="9.5" font-weight="800" fill="#b83a24">N</text><text x="0" y="13" text-anchor="middle" font-size="8" fill="#57534e">S</text><text x="-10" y="3" text-anchor="middle" font-size="8" fill="#57534e">W</text><text x="10" y="3" text-anchor="middle" font-size="8" fill="#57534e">E</text></g>`;
+
+  // Districts
+  (STATE.pack.districts || []).forEach(d => {
+    const dx = lon2x(d.lng, z) - topLeftX, dy = lat2y(d.lat, z) - topLeftY;
+    svgHtml += `<g style="cursor:pointer" onclick="selectDistrict('${d.id}')">
+      <circle cx="${dx}" cy="${dy}" r="26" fill="rgba(29,78,216,0.14)" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="4,3"/>
+      <text x="${dx}" y="${dy + 4}" text-anchor="middle" fill="#1e3a8a" font-size="11" font-weight="800">${d.name}</text>
+    </g>`;
+  });
+
+  const route = (STATE.walk_routes || [])[0];
+  if (route && route.stops.length) {
+    const pts = route.stops.map(s => ({ s, x: lon2x(s.lng, z) - topLeftX, y: lat2y(s.lat, z) - topLeftY }));
+    const osrmKey = route.id + ':' + route.stops.map(s => `${s.order}:${s.lat.toFixed(4)},${s.lng.toFixed(4)}`).join('|');
+    const osrmCoords = OSRM_CACHE[osrmKey];
+    if (!osrmCoords) fetchOsrmRoute(route);
+
+    if (osrmCoords && osrmCoords.length > 1) {
+      const poly = osrmCoords.map(([ln, lt]) => `${(lon2x(ln, z) - topLeftX).toFixed(1)},${(lat2y(lt, z) - topLeftY).toFixed(1)}`).join(' ');
+      svgHtml += `<polyline points="${poly}" fill="none" stroke="#b83a24" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round" opacity="0.88"/>`;
+    } else {
+      for (let i = 0; i < pts.length - 1; i++) {
+        svgHtml += `<line x1="${pts[i].x}" y1="${pts[i].y}" x2="${pts[i+1].x}" y2="${pts[i+1].y}" stroke="#b83a24" stroke-width="4" stroke-dasharray="8,5"/>`;
+      }
+    }
+
+    // Mid-leg directional chevrons + distance/time pills
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      const angle = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+      const m = haversineM(a.s.lat, a.s.lng, b.s.lat, b.s.lng);
+      const dir = bearingLbl(a.s.lat, a.s.lng, b.s.lat, b.s.lng);
+      const mins = Math.max(1, Math.round(m / 80));
+      svgHtml += `<g transform="translate(${mx},${my}) rotate(${angle})"><polygon points="-8,-7 10,0 -8,7 -4,0" fill="#b83a24" stroke="#fff" stroke-width="1.3"/></g>`;
+      svgHtml += `<rect x="${mx - 36}" y="${my + 10}" width="72" height="15" rx="7" fill="rgba(255,255,255,0.92)" stroke="#c7bfb3"/><text x="${mx}" y="${my + 21}" text-anchor="middle" fill="#1b1a18" font-size="9" font-weight="800">${(m/1609.34).toFixed(1)}mi ${mins}m ${dir}</text>`;
+    }
+
+    pts.forEach(({ s, x, y }, idx) => {
+      const col = s.stance === 'with_us' ? '#166534' : s.stance === 'hard_no' ? '#991b1b' : '#d97706';
+      if (idx === 0) svgHtml += `<rect x="${x-20}" y="${y-31}" width="40" height="13" rx="4" fill="#166534"/><text x="${x}" y="${y-21}" text-anchor="middle" fill="#fff" font-size="8.5" font-weight="800">START</text>`;
+      else if (idx + 1 === pts.length) svgHtml += `<rect x="${x-22}" y="${y-31}" width="44" height="13" rx="4" fill="#1b1a18"/><text x="${x}" y="${y-21}" text-anchor="middle" fill="#fff" font-size="8.5" font-weight="800">FINISH</text>`;
+      svgHtml += `<g style="cursor:pointer" onclick="selectStop('${s.id}')">
+        <circle cx="${x}" cy="${y}" r="14" fill="${col}" stroke="#fff" stroke-width="2.5"/>
+        <text x="${x}" y="${y + 4}" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">${s.order}</text>
+      </g>`;
+    });
+  }
+
+  // Staging Areas (Purple Diamonds)
+  (STATE.staging_areas || []).forEach(sa => {
+    const sx = lon2x(sa.lng, z) - topLeftX, sy = lat2y(sa.lat, z) - topLeftY;
+    svgHtml += `<g style="cursor:pointer" onclick="selectStaging('${sa.id}')">
+      <polygon points="${sx},${sy-13} ${sx+13},${sy} ${sx},${sy+13} ${sx-13},${sy}" fill="#6b21a8" stroke="#fff" stroke-width="2.5"/>
+      <text x="${sx}" y="${sy-16}" text-anchor="middle" fill="#6b21a8" font-size="9.5" font-weight="800">STAGING</text>
+    </g>`;
+  });
+
+  // Live Active Field Notes (Amber Hazard Pins)
+  (STATE.activity_notes || []).forEach(n => {
+    if (n.lat == null || n.lng == null) return;
+    const nx = lon2x(n.lng, z) - topLeftX, ny = lat2y(n.lat, z) - topLeftY;
+    svgHtml += `<g style="cursor:pointer" onclick="selectNote('${n.id}')">
+      <polygon points="${nx},${ny-14} ${nx+13},${ny+10} ${nx-13},${ny+10}" fill="#f59e0b" stroke="#1b1a18" stroke-width="2"/>
+      <text x="${nx}" y="${ny+6}" text-anchor="middle" fill="#1b1a18" font-size="12" font-weight="900">!</text>
+    </g>`;
+  });
+
+  svg.innerHTML = svgHtml;
+}
+
+window.selectDistrict = function(id) {
+  const d = (STATE.pack.districts || []).find(x => x.id === id);
+  if (!d) return;
+  document.getElementById('selectedMapTitle').textContent = d.name;
+  document.getElementById('selectedMapDetail').innerHTML = `<p>${d.summary}</p><p class="small">Coords: ${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}</p>`;
+};
+
+window.selectStaging = function(id) {
+  const sa = (STATE.staging_areas || []).find(x => x.id === id);
+  if (!sa) return;
+  document.getElementById('selectedMapTitle').textContent = `Staging HQ: ${sa.name}`;
+  document.getElementById('selectedMapDetail').innerHTML = `
+    <p><strong>${sa.address}</strong></p>
+    <p><strong>Hours:</strong> ${sa.hours}</p>
+    <p><strong>Supplies:</strong> ${sa.supplies}</p>
+    <p class="small"><strong>Captain:</strong> ${sa.captain}</p>
+  `;
+};
+
+window.selectNote = function(id) {
+  const n = (STATE.activity_notes || []).find(x => x.id === id);
+  if (!n) return;
+  document.getElementById('selectedMapTitle').textContent = `Live Alert (${n.category.toUpperCase()})`;
+  document.getElementById('selectedMapDetail').innerHTML = `
+    <p>${n.message}</p>
+    <p class="small">Posted by ${n.author}</p>
+    <button class="btn soft" onclick="resolveNote('${n.id}')">Clear / Mark Resolved</button>
+  `;
+};
+
+window.resolveNote = async function(id) {
+  await apiPost(`/api/activity-notes/${id}/resolve`, {});
+  await loadState();
+};
+
+window.selectStop = function(id) {
+  const route = (STATE.walk_routes || [])[0];
+  if (!route) return;
+  const s = route.stops.find(x => x.id === id);
+  if (!s) return;
+  document.getElementById('selectedMapTitle').textContent = `Stop #${s.order}: ${s.label}`;
+  document.getElementById('selectedMapDetail').innerHTML = `
+    <p><strong>${s.address}</strong></p>
+    <p>${s.notes}</p>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+      <button class="btn green" onclick="setStopStance('${route.id}','${s.id}','with_us')">With Us</button>
+      <button class="btn amber" onclick="setStopStance('${route.id}','${s.id}','on_the_fence')">On the Fence</button>
+      <button class="btn red" onclick="setStopStance('${route.id}','${s.id}','hard_no')">Hard No</button>
+    </div>
+  `;
+};
+
+window.setStopStance = async function(routeId, stopId, stance) {
+  await apiPost(`/api/walk-routes/${routeId}/stops/${stopId}/stance`, { stance });
+  await loadState();
+  selectStop(stopId);
+};
+
+window.moveStop = async function(routeId, stopId, delta) {
+  await apiPost(`/api/walk-routes/${routeId}/stops/${stopId}/move`, { delta });
+  await loadState();
+};
+
+document.getElementById('optimizeWalkBtn').addEventListener('click', async () => {
+  const route = (STATE.walk_routes || [])[0];
+  if (!route) return;
+  await apiPost(`/api/walk-routes/${route.id}/optimize`, {});
+  await loadState();
+});
+
+document.getElementById('postNoteBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('noteMsg').value.trim();
+  if (!msg) return;
+  const ring = parseInt(document.getElementById('ringPreview').value, 10);
+  const res = await apiPost('/api/activity-notes', {
+    category: document.getElementById('noteCat').value,
+    message: msg,
+    author: ring >= 3 ? 'Steward' : 'Vouched Organizer',
+    lat: STATE.pack.map_center_lat,
+    lng: STATE.pack.map_center_lng,
+    ring
+  });
+  if (res.error) alert(res.error);
+  else { document.getElementById('noteMsg').value = ''; await loadState(); }
+});
+
+// Map Pan + Click-to-Drop Stop / Staging / Field Note
+const mapLayer = document.getElementById('mapLayer');
+let dragging = false, moved = false, startPt = { x: 0, y: 0 };
+mapLayer.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('g')) return;
+  dragging = true; moved = false;
+  startPt = { x: e.clientX, y: e.clientY };
+});
+window.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  const dx = e.clientX - startPt.x, dy = e.clientY - startPt.y;
+  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+  MAP_PAN.x += dx; MAP_PAN.y += dy;
+  startPt = { x: e.clientX, y: e.clientY };
+  drawInteractiveMap();
+});
+window.addEventListener('pointerup', async (e) => {
+  if (!dragging) return;
+  dragging = false;
+  if (!moved && MAP_MODE !== 'pan') {
+    const rect = mapLayer.getBoundingClientRect();
+    const { z, topLeftX, topLeftY } = getMapTransform();
+    const lng = x2lon(topLeftX + (e.clientX - rect.left), z);
+    const lat = y2lat(topLeftY + (e.clientY - rect.top), z);
+    const route = (STATE.walk_routes || [])[0];
+    if (MAP_MODE === 'stop' && route) {
+      const label = prompt('New stop name (e.g. Corner Deli or School Gate):', 'New Field Stop');
+      if (label) {
+        await apiPost(`/api/walk-routes/${route.id}/stops`, { label, address: `${lat.toFixed(4)}, ${lng.toFixed(4)}`, lat, lng, notes: 'Added on interactive map' });
+      }
+    } else if (MAP_MODE === 'staging') {
+      const name = prompt('Staging Area name (e.g. Library Side Lot):', 'Pop-Up Staging Table');
+      if (name) {
+        await apiPost('/api/staging-areas', { name, address: `${lat.toFixed(4)}, ${lng.toFixed(4)}`, lat, lng, hours: 'Today 12 PM – 5 PM', supplies: 'Flyers, clipboards, water', captain: 'Field Lead' });
+      }
+    } else if (MAP_MODE === 'note') {
+      const message = prompt('Live field note (e.g. Heavy traffic at this corner):', 'Heavy traffic here — use side street');
+      if (message) {
+        const ring = parseInt(document.getElementById('ringPreview').value, 10);
+        const res = await apiPost('/api/activity-notes', { category: 'traffic', message, author: 'Field Lead', lat, lng, ring });
+        if (res.error) alert(res.error);
+      }
+    }
+    setMapMode('pan');
+    await loadState();
+  }
+});
+
+function setMapMode(mode) {
+  MAP_MODE = mode;
+  document.getElementById('addStopModeBtn').classList.toggle('on', mode === 'stop');
+  document.getElementById('addStagingModeBtn').classList.toggle('on', mode === 'staging');
+  document.getElementById('addNoteModeBtn').classList.toggle('on', mode === 'note');
+  mapLayer.classList.toggle('adding', mode !== 'pan');
+}
+document.getElementById('zoomInBtn').addEventListener('click', () => { MAP_ZOOM_DELTA = Math.min(4, MAP_ZOOM_DELTA + 1); drawInteractiveMap(); });
+document.getElementById('zoomOutBtn').addEventListener('click', () => { MAP_ZOOM_DELTA = Math.max(-3, MAP_ZOOM_DELTA - 1); drawInteractiveMap(); });
+document.getElementById('resetMapBtn').addEventListener('click', () => { MAP_PAN = { x: 0, y: 0 }; MAP_ZOOM_DELTA = 0; setMapMode('pan'); drawInteractiveMap(); });
+document.getElementById('addStopModeBtn').addEventListener('click', () => setMapMode(MAP_MODE === 'stop' ? 'pan' : 'stop'));
+document.getElementById('addStagingModeBtn').addEventListener('click', () => setMapMode(MAP_MODE === 'staging' ? 'pan' : 'staging'));
+document.getElementById('addNoteModeBtn').addEventListener('click', () => setMapMode(MAP_MODE === 'note' ? 'pan' : 'note'));
+
+// ================= LOCAL AI COACH (BOTH SIDES) =================
+document.getElementById('aiSideVolBtn').addEventListener('click', () => {
+  document.getElementById('aiSideVolBtn').className = 'btn';
+  document.getElementById('aiSideOrgBtn').className = 'btn soft';
+  document.getElementById('aiVolButtons').style.display = 'flex';
+  document.getElementById('aiOrgButtons').style.display = 'none';
+});
+document.getElementById('aiSideOrgBtn').addEventListener('click', () => {
+  document.getElementById('aiSideOrgBtn').className = 'btn';
+  document.getElementById('aiSideVolBtn').className = 'btn soft';
+  document.getElementById('aiOrgButtons').style.display = 'flex';
+  document.getElementById('aiVolButtons').style.display = 'none';
+});
+document.getElementById('aiCoachScriptBtn').addEventListener('click', () => {
+  const draft = `${document.getElementById('spWho').value} ${document.getElementById('spSeen').value} ${document.getElementById('spAsk').value}`;
+  document.getElementById('aiPrompt').value = draft;
+  document.querySelector('#tabNav button[data-tab="ai"]').click();
+  runAi('volunteer', 'coach_testimony');
+});
+
+window.runAi = async function(side, task) {
+  const ring = parseInt(document.getElementById('ringPreview').value, 10);
+  const prompt = document.getElementById('aiPrompt').value.trim();
+  const res = await fetch('/api/ai/assist', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ side, task, prompt, ring })
+  });
+  const data = await res.json();
+  const box = document.getElementById('aiOutputBox');
+  box.style.display = 'block';
+  if (data.error) {
+    document.getElementById('aiHeadline').textContent = 'Access Locked';
+    document.getElementById('aiReply').textContent = data.error;
+    document.getElementById('aiBullets').innerHTML = '';
+    document.getElementById('aiPrivacy').textContent = '';
+    return;
+  }
+  document.getElementById('aiEngineBadge').textContent = data.engine === 'local-llm' ? 'Local LLM Active' : 'Offline Rust Coach';
+  document.getElementById('aiHeadline').textContent = data.headline;
+  document.getElementById('aiReply').textContent = data.reply;
+  document.getElementById('aiBullets').innerHTML = (data.bullets || []).map(b => `<li>${b}</li>`).join('');
+  document.getElementById('aiPrivacy').textContent = data.privacy_note;
+};
+
+function syncAiOptInUi() {
+  const orgAllowed = localStorage.getItem('go_ai_org_allowed') !== 'false';
+  const userOptedIn = localStorage.getItem('go_ai_user_opted_in') === 'true';
+  const aiActive = orgAllowed && userOptedIn;
+
+  const optBtn = document.getElementById('aiOptInBtn');
+  optBtn.textContent = aiActive ? 'Helper: ON (Local)' : 'Helper: OFF (0 MB)';
+  optBtn.style.background = aiActive ? '#166534' : '#292524';
+  optBtn.style.borderColor = aiActive ? '#22c55e' : '#44403c';
+
+  document.getElementById('aiTabBtn').style.display = aiActive ? '' : 'none';
+  document.getElementById('aiCoachScriptBtn').style.display = aiActive ? '' : 'none';
+
+  const aiPane = document.getElementById('tab-ai');
+  if (!aiActive && aiPane.classList.contains('active')) {
+    document.querySelector('#tabNav button[data-tab="mobius"]').click();
+  }
+
+  document.getElementById('aiOrgAllowToggle').checked = orgAllowed;
+  const userBtn = document.getElementById('aiUserOptInBtn');
+  const statusEl = document.getElementById('aiOptInStatus');
+  if (!orgAllowed) {
+    userBtn.disabled = true;
+    userBtn.className = 'btn soft';
+    userBtn.textContent = 'Disabled by Group Policy';
+    statusEl.textContent = 'Group Stewards turned off the optional helper for this group. Zero AI is active.';
+  } else if (userOptedIn) {
+    userBtn.disabled = false;
+    userBtn.className = 'btn red';
+    userBtn.textContent = '1-Tap Remove Helper & Turn OFF';
+    statusEl.textContent = 'Status: ON (100% local on this device, zero cloud PII). Tap below to remove anytime.';
+  } else {
+    userBtn.disabled = false;
+    userBtn.className = 'btn';
+    userBtn.textContent = 'Enable / Download Optional Helper (Local Only)';
+    statusEl.textContent = 'Status: OFF (0 MB installed). Nothing runs unless you opt in here.';
+  }
+}
+
+document.getElementById('aiOptInBtn').addEventListener('click', () => {
+  syncAiOptInUi();
+  document.getElementById('aiOptInModal').style.display = 'flex';
+});
+document.getElementById('aiOptInCloseBtn').addEventListener('click', () => {
+  document.getElementById('aiOptInModal').style.display = 'none';
+});
+document.getElementById('aiOrgAllowToggle').addEventListener('change', (e) => {
+  localStorage.setItem('go_ai_org_allowed', e.target.checked ? 'true' : 'false');
+  syncAiOptInUi();
+});
+document.getElementById('aiUserOptInBtn').addEventListener('click', () => {
+  const next = localStorage.getItem('go_ai_user_opted_in') !== 'true';
+  localStorage.setItem('go_ai_user_opted_in', next ? 'true' : 'false');
+  syncAiOptInUi();
+});
+document.getElementById('aiQuickRemoveBtn').addEventListener('click', () => {
+  localStorage.setItem('go_ai_user_opted_in', 'false');
+  syncAiOptInUi();
+});
+
+function renderOrgDashboard(ringNum) {
+  const locked = document.getElementById('orgDashLocked');
+  const content = document.getElementById('orgDashContent');
+  if (ringNum < 3) {
+    locked.style.display = 'block';
+    content.style.display = 'none';
+    return;
+  }
+  locked.style.display = 'none';
+  content.style.display = 'block';
+
+  const p = STATE.pack;
+  document.getElementById('dashOrgTitle').textContent = `${p.name} — Org Command Dashboard`;
+  document.getElementById('dashOrgSub').textContent = `${p.place} • ${p.org_mode.toUpperCase()} • ${p.anonymous_mode ? '100% Anonymous Zero-PII' : 'Standard Encrypted Mode'}`;
+
+  const people = STATE.people || [];
+  const withUs = people.filter(x => x.stance === 'with_us').length;
+  const fence = people.filter(x => x.stance === 'on_the_fence');
+  const hardNo = people.filter(x => x.stance === 'hard_no').length;
+  const totalP = Math.max(1, people.length);
+  const r4 = people.filter(x => x.trust_ring === 4).length;
+  const r3 = people.filter(x => x.trust_ring === 3).length;
+  const r2 = people.filter(x => x.trust_ring === 2).length;
+  const r1 = people.filter(x => x.trust_ring === 1).length;
+
+  const active = (STATE.loops || []).find(l => l.status === 'active') || (STATE.loops || [])[0];
+  const pulses = STATE.pulses || [];
+  const avgReady = pulses.length ? (pulses.reduce((s, x) => s + x.readiness, 0) / pulses.length).toFixed(1) : '—';
+  const restCount = pulses.filter(x => x.rest_switch).length;
+  const backupReqs = pulses.filter(x => x.need_backup);
+  const route = (STATE.walk_routes || [])[0];
+  const stopsCount = route ? (route.stops || []).length : 0;
+  const stagingCount = (STATE.staging_areas || []).length;
+  const notes = STATE.activity_notes || [];
+
+  document.getElementById('dashKpiGrid').innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">Active Möbius Loop</div>
+      <div class="kpi-val">${active ? 'Loop #' + active.loop_number : 'None'}</div>
+      <div class="kpi-sub">${active ? active.rhythm.replace('_',' ') + ' • Stage ' + active.evidence_stage + '/5' : '—'}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">On-the-Fence Queue</div>
+      <div class="kpi-val" style="color:var(--amber);">${fence.length} <span style="font-size:0.9rem;color:var(--muted);">/ ${people.length}</span></div>
+      <div class="stance-bar">
+        <div style="width:${(withUs/totalP)*100}%;background:var(--green);"></div>
+        <div style="width:${(fence.length/totalP)*100}%;background:#f59e0b;"></div>
+        <div style="width:${(hardNo/totalP)*100}%;background:var(--red);"></div>
+      </div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Trust Rings</div>
+      <div class="kpi-val">${r3 + r4} <span style="font-size:0.85rem;color:var(--muted);">Core</span></div>
+      <div class="kpi-sub">R4:${r4} • R3:${r3} • R2:${r2} • R1:${r1}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Team Readiness</div>
+      <div class="kpi-val">${avgReady}<span style="font-size:0.9rem;color:var(--muted);">/5</span></div>
+      <div class="kpi-sub">${restCount} on Rest • ${backupReqs.length} need backup</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Field Ops Live</div>
+      <div class="kpi-val">${stagingCount} <span style="font-size:0.85rem;color:var(--muted);">HQs</span></div>
+      <div class="kpi-sub">${stopsCount} walk stops • ${notes.length} live alerts</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Safety &amp; Legal</div>
+      <div class="kpi-val" style="font-size:1.1rem;padding-top:4px;">${p.anonymous_mode ? 'Zero-PII' : 'Encrypted'}</div>
+      <div class="kpi-sub">${p.ein_verified ? 'EIN Verified' : 'EIN Unverified'} • AI ${localStorage.getItem('go_ai_user_opted_in') === 'true' ? 'ON' : 'OFF'}</div>
+    </div>
+  `;
+
+  document.getElementById('dashAlertsList').innerHTML = notes.length
+    ? notes.map(n => `<div class="row-item"><span><strong>${n.category.toUpperCase()}:</strong> ${escapeHtml(n.message)}</span><button class="btn soft" style="padding:3px 8px;font-size:0.75rem;" onclick="resolveNote('${n.id}')">Clear</button></div>`).join('')
+    : '<p class="small">No active field alerts.</p>';
+
+  const localNicks = getLocalNicknames();
+  document.getElementById('dashFenceList').innerHTML = fence.length
+    ? fence.slice(0, 5).map(person => {
+        const nick = localNicks[person.id] ? ` <span class="badge" style="background:var(--purple-bg);color:var(--purple);">Local: ${escapeHtml(localNicks[person.id])}</span>` : '';
+        const safeH = person.handle_or_name.replace(/'/g, '');
+        return `<div class="row-item">
+          <div><strong>${escapeHtml(person.handle_or_name)}</strong>${nick}<br><span class="small">${escapeHtml(person.district)} • Ring ${person.trust_ring}</span></div>
+          <div style="display:flex;gap:5px;">
+            <button class="btn green" style="padding:4px 8px;font-size:0.75rem;" onclick="setStance('${person.id}','with_us')">With Us</button>
+            <button class="btn soft" style="padding:4px 8px;font-size:0.75rem;" onclick="editLocalNickname('${person.id}','${safeH}')">Tag Locally</button>
+          </div>
+        </div>`;
+      }).join('')
+    : '<p class="small">Zero On-the-Fence contacts left!</p>';
+
+  document.getElementById('dashBackupList').innerHTML = backupReqs.length
+    ? backupReqs.map(x => `<div class="row-item"><span><strong>${escapeHtml(x.person_handle)}</strong> requested backup (Load ${x.workload}/3, Ready ${x.readiness}/5)</span></div>`).join('')
+    : '<p class="small">Everyone is steady — zero backup requests right now.</p>';
+
+  document.getElementById('dashComplianceBox').innerHTML = `
+    <strong>Org Guardrails</strong>
+    <ul style="margin:6px 0 0 18px;padding:0;" class="small">
+      <li>Tax Boundary: <strong>${p.org_mode === 'charity501c3' ? '501(c)(3) Nonpartisan Lock Active' : p.org_mode}</strong></li>
+      <li>Identity Posture: <strong>${p.anonymous_mode ? '100% Anonymous (Zero PII saved)' : 'Standard (Ring 1/2 Redacted)'}</strong></li>
+      <li>Optional AI Helper: <strong>${localStorage.getItem('go_ai_org_allowed') === 'false' ? 'Locked OFF by Group' : 'Allowed (Opt-in Only)'}</strong></li>
+      <li>Tax Receipt Language: <strong>${p.ein_verified ? 'Verified EIN' : 'Safe Mode (Never claims tax-deductible)'}</strong></li>
+    </ul>
+  `;
+
+  const audit = STATE.audit_log || [];
+  document.getElementById('dashAuditList').innerHTML = audit.length
+    ? audit.slice(0, 6).map(a => `<div style="padding:4px 0;border-bottom:1px solid #e5dfd5;"><strong>${escapeHtml(a.event_type)}</strong>: ${escapeHtml(a.detail)}</div>`).join('')
+    : '<p class="small">Audit feed visible at Ring 4 Steward.</p>';
+
+  // Visual Org Chart (4 Trust Rings)
+  const tiers = [
+    { ring: 4, cls: 'r4', title: 'Tier 1: Ring 4 Stewards (Owners & Split-Key)' },
+    { ring: 3, cls: 'r3', title: 'Tier 2: Ring 3 Core & Staging Captains' },
+    { ring: 2, cls: 'r2', title: 'Tier 3: Ring 2 Vouched Volunteers' },
+    { ring: 1, cls: '', title: 'Tier 4: Ring 1 Public QR Check-Ins' }
+  ];
+  document.getElementById('dashOrgChart').innerHTML = tiers.map((t, idx) => {
+    const members = people.filter(x => x.trust_ring === t.ring);
+    const nodes = members.length ? members.map(m => {
+      const nick = localNicks[m.id] ? ` (${escapeHtml(localNicks[m.id])})` : '';
+      const upBtn = t.ring < 4 ? `<button class="btn soft" style="padding:2px 6px;font-size:0.7rem;" onclick="promoteRing('${m.id}',${t.ring + 1})">&uarr;</button>` : '';
+      const dnBtn = t.ring > 1 ? `<button class="btn soft" style="padding:2px 6px;font-size:0.7rem;" onclick="promoteRing('${m.id}',${t.ring - 1})">&darr;</button>` : '';
+      return `<div class="org-node"><span><strong>${escapeHtml(m.handle_or_name)}</strong>${nick} <span class="small">${escapeHtml(m.district)}</span></span>${upBtn}${dnBtn}</div>`;
+    }).join('') : '<span class="small">None in this ring yet.</span>';
+    return `${idx > 0 ? '<div class="org-connector"></div>' : ''}<div class="org-tier ${t.cls}"><strong>${t.title}</strong> (${members.length})<div class="org-nodes">${nodes}</div></div>`;
+  }).join('');
+
+  // Organization Pod List (Pod Leaders + Pod Member Rosters)
+  const pods = STATE.pods || [];
+  const allHandles = people.map(x => x.handle_or_name);
+  document.getElementById('dashPodList').innerHTML = pods.length
+    ? pods.map(pod => {
+        const stCls = pod.status === 'railroad_ready' ? 'b-no' : pod.status === 'standby' ? 'b-fence' : 'b-with';
+        const leadPerson = people.find(x => x.handle_or_name === pod.lead);
+        const leadNick = leadPerson && localNicks[leadPerson.id] ? ` (${escapeHtml(localNicks[leadPerson.id])})` : '';
+        const mems = pod.members || [];
+        const memPills = mems.length ? mems.map(m => {
+          const mp = people.find(x => x.handle_or_name === m);
+          const mn = mp && localNicks[mp.id] ? ` (${escapeHtml(localNicks[mp.id])})` : '';
+          const safeM = m.replace(/'/g, '');
+          return `<span class="badge" style="background:var(--soft);color:var(--ink);border:1px solid var(--border);display:inline-flex;align-items:center;gap:4px;text-transform:none;">${escapeHtml(m)}${mn}<button type="button" onclick="removePodMember('${pod.id}','${safeM}')" style="border:none;background:none;cursor:pointer;color:var(--red);font-weight:800;padding:0 2px;">&times;</button></span>`;
+        }).join(' ') : '<span class="small">No members assigned yet.</span>';
+        const opts = allHandles.map(h => `<option value="${escapeHtml(h)}">${escapeHtml(h)}</option>`).join('');
+        return `<div class="row-item" style="flex-direction:column;align-items:stretch;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+            <div>
+              <strong>${escapeHtml(pod.name)}</strong> <span class="badge ${stCls}">${escapeHtml(pod.status.replace('_',' '))}</span>
+              <div class="small">${escapeHtml(pod.focus_area)} &bull; <span class="badge" style="background:var(--purple-bg);color:var(--purple);text-transform:none;">Pod Leader: ${escapeHtml(pod.lead)}${leadNick}</span> &bull; ${mems.length} members</div>
+            </div>
+            <span class="badge b-fence">${escapeHtml(pod.hosting_mode)}</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;">${memPills}</div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="podAddSel-${pod.id}" class="field" style="flex:1;margin:0;padding:5px 8px;font-size:0.8rem;">${opts}</select>
+            <button class="btn soft" style="padding:5px 10px;font-size:0.78rem;" onclick="assignPodMember('${pod.id}')">+ Assign Member</button>
+          </div>
+        </div>`;
+      }).join('')
+    : '<p class="small">No pods configured yet.</p>';
+
+  // Private Leaders-Only Huddle (Org Leader + Pod Leaders)
+  const huddle = STATE.leader_huddle || [];
+  document.getElementById('dashLeaderHuddleList').innerHTML = huddle.length
+    ? huddle.map(m => `
+        <div class="row-item" style="padding:6px 0;">
+          <div>
+            <span class="badge ${m.sender_role === 'Org Leader' ? 'b-no' : 'b-with'}">${escapeHtml(m.sender_role)}</span>
+            <strong>${escapeHtml(m.sender)}</strong> <span class="small">(${escapeHtml(m.pod_name)})</span>
+            <div>${escapeHtml(m.body)}</div>
+          </div>
+        </div>
+      `).join('')
+    : '<p class="small">No leader huddle messages yet.</p>';
+
+  const senderSel = document.getElementById('huddleSenderSel');
+  const leaderOpts = [
+    { label: `Org Leader (${p.verified_by || 'Steward'}) — All Pods`, sender: p.verified_by || 'Org Leader', role: 'Org Leader', pod: 'All Pods' },
+    ...pods.map(pod => ({ label: `Pod Leader: ${pod.lead} (${pod.name})`, sender: pod.lead, role: 'Pod Leader', pod: pod.name }))
+  ];
+  senderSel.innerHTML = leaderOpts.map((o, idx) =>
+    `<option value="${idx}">${escapeHtml(o.label)}</option>`
+  ).join('');
+  window._HUDDLE_LEADERS = leaderOpts;
+
+  // Campaigns & Grassroots Marketing Hub
+  const camps = STATE.campaigns || [];
+  document.getElementById('dashCampaignsList').innerHTML = camps.map(c => {
+    const anonBadge = c.shared_coalition_id === 'anon_locked'
+      ? '<span class="badge" style="background:var(--purple-bg);color:var(--purple);">Locked 100% Anon</span>'
+      : '<span class="badge b-with">Standard</span>';
+    return `<div class="row-item" style="padding:6px 0;">
+      <div><strong>${escapeHtml(c.title)}</strong> ${anonBadge} <span class="badge b-fence">${escapeHtml(c.target_kind.replace('_',' '))}</span><br><span class="small">Target: ${escapeHtml(c.target_name)} &bull; ${escapeHtml(c.goal_sentence)}</span></div>
+    </div>`;
+  }).join('');
+
+  const channels = STATE.marketing_channels || [];
+  document.getElementById('dashQrChannels').innerHTML = channels.map(ch => `
+    <div class="row-item" style="padding:5px 0;">
+      <span><strong>${escapeHtml(ch.label)}</strong> <span class="small">(${ch.scans} scans, ${ch.referrals} friend RSVPs)</span></span>
+      <button class="btn soft" style="padding:3px 8px;font-size:0.74rem;" onclick="hitChannel('${ch.id}',false)">+1 Scan</button>
+    </div>
+  `).join('');
+
+  const b3Sel = document.getElementById('bring3Sel');
+  b3Sel.innerHTML = people.map(m => `<option value="${escapeHtml(m.handle_or_name)}">${escapeHtml(m.handle_or_name)}</option>`).join('');
+  updateBring3Preview();
+
+  const pitches = STATE.ab_pitches || [];
+  const rates = pitches.map(x => x.tries ? (x.converted / x.tries) : 0);
+  const bestRate = Math.max(...rates, 0);
+  document.getElementById('dashAbPitches').innerHTML = pitches.map(pt => {
+    const pct = pt.tries ? Math.round((pt.converted / pt.tries) * 100) : 0;
+    const isWin = pt.tries > 0 && (pt.converted / pt.tries) >= bestRate;
+    return `<div class="row-item" style="padding:6px 0;">
+      <div>
+        <strong>Pitch ${escapeHtml(pt.variant)}:</strong> ${escapeHtml(pt.headline)}
+        ${isWin ? '<span class="badge b-with">Winning ' + pct + '%</span>' : '<span class="badge b-fence">' + pct + '%</span>'}
+        <div class="small">${pt.converted} flipped With Us / ${pt.tries} tries</div>
+      </div>
+      <div style="display:flex;gap:4px;">
+        <button class="btn soft" style="padding:3px 7px;font-size:0.73rem;" onclick="recordPitch('${pt.id}',false)">+ Tried</button>
+        <button class="btn green" style="padding:3px 7px;font-size:0.73rem;" onclick="recordPitch('${pt.id}',true)">+ Flipped</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  const topCamp = camps[0];
+  if (topCamp) {
+    document.getElementById('shareTextDraft').value =
+      `Hey! Quick heads up — ${p.name} is asking ${topCamp.target_name} to: ${topCamp.goal_sentence} Can you come with me? RSVP in 10 sec: https://${p.id}.mobiusrelay.org/checkin`;
+    document.getElementById('shareSocialDraft').value =
+      `${p.place}: ${topCamp.title}. Let's show up together for ${topCamp.target_name}! 10-second check-in (zero app download): https://${p.id}.mobiusrelay.org/checkin`;
+  }
+  loadNewsRadar();
+}
+
+function updateBring3Preview() {
+  const sel = document.getElementById('bring3Sel');
+  const p = STATE && STATE.pack;
+  if (!sel || !p) return;
+  const ref = encodeURIComponent(sel.value || 'neighbor');
+  document.getElementById('bring3Link').textContent = `https://${p.id}.mobiusrelay.org/checkin?ref=${ref}`;
+}
+document.getElementById('bring3Sel').addEventListener('change', updateBring3Preview);
+document.getElementById('copyBring3Btn').addEventListener('click', () => {
+  navigator.clipboard && navigator.clipboard.writeText(document.getElementById('bring3Link').textContent);
+});
+document.getElementById('bumpBring3Btn').addEventListener('click', () => hitChannel('ch-lib', true));
+document.getElementById('copyTextShareBtn').addEventListener('click', () => {
+  navigator.clipboard && navigator.clipboard.writeText(document.getElementById('shareTextDraft').value);
+});
+document.getElementById('copySocialShareBtn').addEventListener('click', () => {
+  navigator.clipboard && navigator.clipboard.writeText(document.getElementById('shareSocialDraft').value);
+});
+
+window.hitChannel = async function(id, isReferral) {
+  await apiPost(`/api/marketing/channels/${id}/hit`, { is_referral: isReferral });
+  await loadState();
+};
+window.recordPitch = async function(id, converted) {
+  await apiPost(`/api/marketing/pitches/${id}/record`, { converted });
+  await loadState();
+};
+document.getElementById('addCampBtn').addEventListener('click', async () => {
+  const errEl = document.getElementById('campErrMsg');
+  errEl.textContent = '';
+  const title = document.getElementById('campTitle').value.trim();
+  const target_name = document.getElementById('campTarget').value.trim();
+  const goal_sentence = document.getElementById('campGoal').value.trim();
+  if (!title || !target_name || !goal_sentence) {
+    errEl.textContent = 'Enter campaign title, target, and 1-sentence goal.';
+    return;
+  }
+  const res = await fetch('/api/campaigns', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title,
+      target_name,
+      target_kind: document.getElementById('campKind').value,
+      goal_sentence,
+      anonymous_locked: document.getElementById('campAnonLock').value === 'true'
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) { errEl.textContent = data.error || 'Blocked by guardrail'; return; }
+  document.getElementById('campTitle').value = '';
+  document.getElementById('campTarget').value = '';
+  document.getElementById('campGoal').value = '';
+  await loadState();
+});
+
+async function loadNewsRadar() {
+  const el = document.getElementById('dashNewsList');
+  if (!el) return;
+  if (OFFLINE_SIM || !navigator.onLine) {
+    el.innerHTML = '<p class="small">Offline Mode — live RSS news scan paused.</p>';
+    return;
+  }
+  const scope = document.getElementById('newsScopeSel').value;
+  const q = document.getElementById('newsTopicInput').value.trim();
+  const res = await fetch(`/api/news-radar?scope=${encodeURIComponent(scope)}&q=${encodeURIComponent(q)}`);
+  const data = await res.json();
+  const items = data.items || [];
+  if (!items.length) {
+    el.innerHTML = '<p class="small">No matching news items for that filter.</p>';
+    return;
+  }
+  el.innerHTML = items.slice(0, 6).map((it, idx) => {
+    const scopeBadge = it.scope === 'local' ? 'b-with' : 'b-fence';
+    const msgText = `${it.title} — ${it.ai_takeaway}`.replace(/'/g, '');
+    return `<div class="row-item" style="flex-direction:column;align-items:stretch;gap:4px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div>
+          <span class="badge ${scopeBadge}">${escapeHtml(it.scope)}</span>
+          <span class="small">${escapeHtml(it.source)} &bull; ${escapeHtml(it.published)}</span><br>
+          <a href="${escapeHtml(it.link)}" target="_blank" rel="noopener noreferrer" style="font-weight:700;color:var(--ink);">${escapeHtml(it.title)}</a>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn amber" style="padding:4px 9px;font-size:0.75rem;" onclick="pushNewsToGroup('${msgText}')">Push to Group</button>
+          <button class="btn sec" style="padding:4px 9px;font-size:0.75rem;" onclick="pushNewsToHuddle('${msgText}')">Send to Leaders Huddle</button>
+        </div>
+      </div>
+      <div class="small">${escapeHtml(it.ai_takeaway)}</div>
+    </div>`;
+  }).join('');
+}
+
+window.pushNewsToGroup = async function(msg) {
+  await apiPost('/api/activity-notes', { category: 'news', message: msg, author: 'News Radar' });
+  await loadState();
+};
+window.pushNewsToHuddle = async function(msg) {
+  const ring = parseInt(document.getElementById('ringPreview').value, 10);
+  await apiPost('/api/leader-huddle', {
+    sender: 'Issue News Radar',
+    sender_role: 'Org Leader',
+    pod_name: 'All Pods',
+    body: msg,
+    ring
+  });
+  await loadState();
+};
+document.getElementById('scanNewsBtn').addEventListener('click', loadNewsRadar);
+document.getElementById('newsScopeSel').addEventListener('change', loadNewsRadar);
+
+window.assignPodMember = async function(podId) {
+  const sel = document.getElementById('podAddSel-' + podId);
+  if (!sel || !sel.value) return;
+  await apiPost(`/api/pods/${podId}/members`, { member: sel.value });
+  await loadState();
+};
+window.removePodMember = async function(podId, member) {
+  await apiPost(`/api/pods/${podId}/members/remove`, { member });
+  await loadState();
+};
+document.getElementById('sendHuddleBtn').addEventListener('click', async () => {
+  const body = document.getElementById('huddleMsgInput').value.trim();
+  if (!body) return;
+  const idx = parseInt(document.getElementById('huddleSenderSel').value || '0', 10);
+  const chosen = (window._HUDDLE_LEADERS || [])[idx] || { sender: 'Org Leader', role: 'Org Leader', pod: 'All Pods' };
+  const ring = parseInt(document.getElementById('ringPreview').value, 10);
+  await apiPost('/api/leader-huddle', {
+    sender: chosen.sender,
+    sender_role: chosen.role,
+    pod_name: chosen.pod,
+    body,
+    ring
+  });
+  document.getElementById('huddleMsgInput').value = '';
+  await loadState();
+});
+
+window.promoteRing = async function(personId, newRing) {
+  await apiPost(`/api/people/${personId}/ring`, { new_ring: newRing, actor: 'Org Chart' });
+  await loadState();
+};
+
+document.getElementById('addPodBtn').addEventListener('click', async () => {
+  const name = document.getElementById('podName').value.trim();
+  if (!name) return;
+  await apiPost('/api/pods', {
+    name,
+    focus_area: document.getElementById('podFocus').value.trim() || 'Local Outreach',
+    lead: document.getElementById('podLead').value.trim() || 'Steward',
+    hosting_mode: document.getElementById('podHosting').value,
+    status: 'active'
+  });
+  document.getElementById('podName').value = '';
+  document.getElementById('podFocus').value = '';
+  document.getElementById('podLead').value = '';
+  await loadState();
+});
+
+document.getElementById('dashRailroadBtn').addEventListener('click', () => document.getElementById('launchRailroadBtn').click());
+document.getElementById('dashAnonBtn').addEventListener('click', () => document.getElementById('anonModeBtn').click());
+document.getElementById('dashAiBtn').addEventListener('click', () => document.getElementById('aiOptInBtn').click());
+document.getElementById('dashInviteBtn').addEventListener('click', async () => {
+  const res = await fetch('/api/invites', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target_ring: 2, created_by: 'Org Dashboard' })
+  });
+  const data = await res.json();
+  document.getElementById('dashInviteOut').textContent = `10-Min Single-Use Vouch Code: ${data.code} (Expires ${data.expires_at})`;
+});
+
+document.getElementById('anonModeBtn').addEventListener('click', () => {
+  document.getElementById('anonModeModal').style.display = 'flex';
+});
+document.getElementById('anonModeCloseBtn').addEventListener('click', () => {
+  document.getElementById('anonModeModal').style.display = 'none';
+});
+document.getElementById('toggleAnonModeBtn').addEventListener('click', async () => {
+  const next = !(STATE && STATE.pack && STATE.pack.anonymous_mode);
+  await fetch('/api/org/anonymous-mode', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: next })
+  });
+  await loadState();
+});
+document.getElementById('genCodenameBtn').addEventListener('click', () => {
+  const words = ['Oak','Cedar','Maple','Pine','Birch','River','Harbor','Meadow','Brook','Linden'];
+  const w = words[Math.floor(Math.random() * words.length)];
+  const n = Math.floor(100 + Math.random() * 900);
+  document.getElementById('ciHandle').value = `${w}-${n}`;
+});
+
+function renderPublicFeeds() {
+  const feeds = (STATE && STATE.pack && STATE.pack.public_safety_feeds) || [];
+  const el = document.getElementById('publicFeedsList');
+  if (!feeds.length) {
+    el.innerHTML = '<p class="small">No custom public feeds yet.</p>';
+    return;
+  }
+  el.innerHTML = feeds.map(f => `
+    <div class="row-item" style="padding:6px 0;">
+      <span><span class="badge b-fence">${f.kind}</span> <strong>${f.label}</strong></span>
+      <a class="btn soft" href="${f.url}" target="_blank" rel="noopener noreferrer" style="padding:4px 9px;font-size:0.76rem;text-decoration:none;">Open Feed</a>
+    </div>
+  `).join('');
+}
+
+async function loadNwsAlerts() {
+  const box = document.getElementById('nwsAlertsBox');
+  if (!STATE || !STATE.pack) return;
+  if (OFFLINE_SIM || !navigator.onLine) {
+    box.textContent = 'Offline Mode — live weather check paused (local field notes still active).';
+    return;
+  }
+  const lat = Number(STATE.pack.map_center_lat).toFixed(4);
+  const lng = Number(STATE.pack.map_center_lng).toFixed(4);
+  try {
+    const res = await fetch(`https://api.weather.gov/alerts/active?point=${lat},${lng}`, {
+      headers: { 'Accept': 'application/geo+json' }
+    });
+    if (!res.ok) throw new Error('NWS HTTP ' + res.status);
+    const data = await res.json();
+    const features = data.features || [];
+    if (!features.length) {
+      box.innerHTML = `<span class="badge b-with">All Clear</span> No active NWS watches or warnings for ${STATE.pack.place} (${new Date().toLocaleTimeString()}).`;
+      return;
+    }
+    box.innerHTML = features.slice(0, 4).map(f => {
+      const props = f.properties || {};
+      const title = props.event || 'Weather Alert';
+      const headline = props.headline || title;
+      const safeMsg = headline.replace(/'/g, '');
+      return `<div class="row-item" style="padding:6px 0;">
+        <div><strong style="color:var(--red);">${title}</strong><br><span class="small">${headline}</span></div>
+        <button class="btn amber" style="padding:4px 9px;font-size:0.75rem;" onclick="pinNwsAlert('${safeMsg}')">Pin to Live Bar</button>
+      </div>`;
+    }).join('');
+  } catch (_) {
+    box.textContent = 'Could not reach api.weather.gov right now (local field notes still active).';
+  }
+}
+
+window.pinNwsAlert = async function(msg) {
+  await apiPost('/api/activity-notes', { category: 'weather', message: msg, author: 'NWS Feed' });
+  await loadState();
+};
+
+document.getElementById('refreshNwsBtn').addEventListener('click', loadNwsAlerts);
+document.getElementById('addFeedBtn').addEventListener('click', async () => {
+  const label = document.getElementById('feedLabel').value.trim();
+  const kind = document.getElementById('feedKind').value;
+  const url = document.getElementById('feedUrl').value.trim();
+  const errEl = document.getElementById('feedErrorMsg');
+  errEl.textContent = '';
+  if (!label || !url) { errEl.textContent = 'Enter both a feed name and https:// URL.'; return; }
+  const res = await fetch('/api/public-alerts/feeds', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label, kind, url })
+  });
+  const data = await res.json();
+  if (!res.ok) { errEl.textContent = data.error || 'Invalid URL'; return; }
+  document.getElementById('feedLabel').value = '';
+  document.getElementById('feedUrl').value = '';
+  await loadState();
+});
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function getLocalNicknames() {
+  return JSON.parse(localStorage.getItem('go_local_nicknames') || '{}');
+}
+window.editLocalNickname = function(personId, handle) {
+  const nicks = getLocalNicknames();
+  const cur = nicks[personId] || '';
+  const next = prompt(`Private Local Nickname for ${handle}\n(Saved ONLY on this device — never sent to the server. Leave blank to clear.)`, cur);
+  if (next === null) return;
+  if (next.trim()) nicks[personId] = next.trim();
+  else delete nicks[personId];
+  localStorage.setItem('go_local_nicknames', JSON.stringify(nicks));
+  renderAll();
+};
+
+setQueue(getQueue());
+syncAiOptInUi();
+loadState();
+</script>
+</body>
+</html>
+"##;
+
+pub const MANIFEST_JSON: &str = r##"{
+  "name": "Grassroots Organizing",
+  "short_name": "Grassroots",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf8f4",
+  "theme_color": "#b83a24"
+}"##;
+
+pub const SW_JS: &str = r#"
+const CACHE_NAME = 'grassroots-v1';
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(['/', '/manifest.json'])));
+  self.skipWaiting();
+});
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET') return;
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+});
+"#;

@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>[GRASSROOTS] Phase 0 Implementation Plan — Zero-Knowledge Crypto, 1-Click Export &amp; CSV Import</title>
+<style>
+  :root {
+    --paper: #faf8f4; --card: #fffdf8; --ink: #1b1a18; --soft: #4a4640; --line: #d9d0c1;
+    --brick: #b83a24; --brick-deep: #8c2817; --mustard: #e9a820; --mustard-soft: #fbe9b4;
+    --teal: #1f6f6a; --teal-soft: #d9ecea; --green-soft: #e2f1df; --red-soft: #fbe3de;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1, h2, h3 { font-family: ui-rounded, system-ui, sans-serif; line-height: 1.2; margin: 0; }
+  h1 { font-size: 1.7rem; }
+  h2 { font-size: 1.42rem; }
+  h3 { font-size: 1.08rem; }
+  p { margin: 0; }
+  code { font: .86em ui-monospace, Menlo, monospace; background: #f0ebe1; padding: 2px 6px; border-radius: 5px; }
+  button { font: inherit; cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--teal); outline-offset: 2px; }
+
+  header.top { border-bottom: 2px solid var(--ink); background: var(--teal-soft); padding: 18px 24px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; }
+  header.top p { margin-top: 5px; max-width: 72ch; color: var(--soft); }
+  .label { font-weight: 800; letter-spacing: .08em; text-transform: uppercase; font-size: .78rem; color: var(--teal); }
+  .pill { background: var(--ink); color: #fff; padding: 7px 13px; border-radius: 10px; font-weight: 700; font-size: .88rem; }
+
+  .layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: calc(100vh - 108px); }
+  nav.rail { border-right: 2px solid var(--ink); background: var(--card); padding: 14px 10px 30px; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; }
+  nav.rail h3 { margin: 14px 8px 6px; font-size: .75rem; letter-spacing: .1em; text-transform: uppercase; color: var(--soft); }
+  nav.rail button { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 8px; align-items: start; width: 100%; text-align: left;
+    background: none; border: 2px solid transparent; border-radius: 10px; padding: 9px 8px; color: var(--ink); font-size: .95rem; line-height: 1.3; margin-bottom: 4px; }
+  nav.rail button:hover { background: var(--mustard-soft); }
+  nav.rail button[aria-current="true"] { border-color: var(--ink); background: var(--mustard-soft); font-weight: 700; }
+  .dot { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--ink); background: var(--card); display: grid; place-items: center; font-size: .76rem; font-weight: 800; }
+  .dot.teal { background: var(--teal); color: #fff; }
+
+  main { padding: 26px clamp(18px, 4vw, 44px) 70px; max-width: 66rem; }
+  .panel { display: none; gap: 20px; }
+  .panel.active { display: grid; }
+  .answer { border-left: 6px solid var(--teal); background: var(--card); border-radius: 0 12px 12px 0; padding: 14px 18px; }
+  .answer.warn { border-left-color: var(--brick); background: var(--red-soft); }
+  .box { background: var(--card); border: 2px solid var(--ink); border-radius: 14px; padding: 16px 18px; box-shadow: 4px 4px 0 rgb(27 26 24 / .14); display: grid; gap: 10px; }
+  .box.teal { background: var(--teal-soft); }
+  .box.mustard { background: var(--mustard-soft); }
+  .box.green { background: var(--green-soft); }
+  .box ul, .box ol { margin: 4px 0 0; padding-left: 1.25rem; }
+  .box li + li { margin-top: 6px; }
+
+  .flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .flow-step { background: var(--paper); border: 2px solid var(--ink); border-radius: 12px; padding: 12px 14px; }
+  .flow-num { font-weight: 800; color: var(--brick); font-size: .82rem; text-transform: uppercase; letter-spacing: .06em; }
+
+  table { border-collapse: collapse; width: 100%; background: var(--card); border: 2px solid var(--ink); font-size: .94rem; }
+  th, td { text-align: left; padding: 9px 12px; border: 1.5px solid var(--line); vertical-align: top; }
+  th { background: var(--mustard-soft); font-weight: 800; }
+
+  .badge { display: inline-block; font-size: .72rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; padding: 2px 7px; border-radius: 6px; border: 1.5px solid var(--ink); }
+  .badge.add { background: var(--green-soft); }
+  .badge.mod { background: var(--mustard-soft); }
+  .badge.safe { background: var(--teal-soft); }
+
+  .step { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .btn { background: var(--brick); color: #fff; border: 2px solid var(--ink); border-radius: 12px; padding: 10px 18px; font-weight: 700; box-shadow: 4px 4px 0 rgb(27 26 24 / .25); }
+  .btn:hover { background: var(--brick-deep); }
+  .btn.plain { background: var(--card); color: var(--ink); }
+  .btn.plain:hover { background: var(--mustard-soft); }
+
+  fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 10px; }
+  legend { font-weight: 800; padding: 0; margin-bottom: 6px; font-size: 1.04rem; }
+  .choice { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; align-items: start; background: var(--card); border: 2px solid var(--ink); border-radius: 12px; padding: 12px 14px; text-align: left; color: var(--ink); width: 100%; }
+  .choice:hover { background: var(--mustard-soft); }
+  .choice[aria-pressed="true"] { background: var(--green-soft); box-shadow: inset 0 0 0 2px var(--teal); }
+  .choice .mark { width: 20px; height: 20px; border: 2px solid var(--ink); border-radius: 50%; margin-top: 3px; background: var(--card); }
+  .choice[aria-pressed="true"] .mark { background: var(--teal); box-shadow: inset 0 0 0 3px var(--card); }
+  .choice strong { display: block; }
+  .choice span.why { color: var(--soft); font-size: .92rem; }
+  textarea { width: 100%; min-height: 76px; font: inherit; padding: 10px 12px; border: 2px solid var(--ink); border-radius: 10px; background: #fff; }
+  pre { white-space: pre-wrap; background: #fff; border: 2px solid var(--ink); border-radius: 12px; padding: 14px 16px; font: .9rem/1.5 ui-monospace, Menlo, monospace; margin: 0; }
+  .ok { color: var(--teal); font-weight: 800; }
+
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    nav.rail { position: static; max-height: none; border-right: 0; border-bottom: 2px solid var(--ink); }
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div>
+    <div class="label">GrassrootsCheck • Phase 0 Implementation Blueprint</div>
+    <h1>True Zero-Knowledge Managed Pods + 1-Click Export + Encrypted CSV Importer</h1>
+    <p>Exact files, crypto design, SQLite schema, API endpoints, tests, and undo path — ready for your green light before we write a single line of Rust or JS.</p>
+  </div>
+  <div class="pill">Zero Third-Party JS • Pure Rust + Native WebCrypto</div>
+</header>
+
+<div class="layout">
+  <nav class="rail" aria-label="Phase 0 plan sections">
+    <h3>Architecture</h3>
+    <button type="button" data-tab="crypto" aria-current="true"><span class="dot">1</span><span>Zero-Knowledge Crypto<br><small style="color:var(--soft)">How keys stay off the server</small></span></button>
+    <button type="button" data-tab="export"><span class="dot">2</span><span>Real 1-Click Export<br><small style="color:var(--soft)">2-Steward approval → file</small></span></button>
+    <button type="button" data-tab="csv"><span class="dot">3</span><span>Encrypted CSV Importer<br><small style="color:var(--soft)">Migrate off AN / NB / Mobilize</small></span></button>
+    <h3>Engineering</h3>
+    <button type="button" data-tab="files"><span class="dot">4</span><span>Exact Files &amp; APIs<br><small style="color:var(--soft)">Crates, tables, endpoints</small></span></button>
+    <button type="button" data-tab="tests"><span class="dot">5</span><span>Proof &amp; Undo Safety<br><small style="color:var(--soft)">How we prove zero plaintext</small></span></button>
+    <button type="button" data-tab="go"><span class="dot teal">✓</span><span>Approve to Build<br><small style="color:var(--soft)">Give the green light</small></span></button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: CRYPTO -->
+    <section id="tab-crypto" class="panel active">
+      <h2>1. True Zero-Knowledge Crypto Design (Envelope v3)</h2>
+
+      <div class="answer">
+        <strong>Why P-256 ECDH + HKDF-SHA256 + AES-256-GCM (<code>v3.</code> envelopes):</strong> It runs natively inside every browser's built-in <code>window.crypto.subtle</code> (0 KB of third-party JS, works on Safari/Chrome/Firefox/iOS/Android), in pure Rust (<code>p256</code> + <code>hkdf</code> + <code>aes-gcm</code>), and in iOS via <code>mobile-ffi</code>. Zero CDNs, zero external JS bundles, strict CSP stays untouched.
+      </div>
+
+      <div class="flow">
+        <div class="flow-step">
+          <div class="flow-num">Step 1 • Setup Ceremony</div>
+          <strong>Steward #1 creates the Pod keypair on their device</strong>
+          <p style="margin-top:6px;font-size:.93rem;">Generates <code>org_pk</code> (open padlock) + <code>org_sk</code> (private key) locally. Splits <code>org_sk</code> into 3 Shamir shares (2-of-3 recovery) on-device. Uploads ONLY <code>org_pk</code> to the server.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-num">Step 2 • Ring 3/4 Device Wrap</div>
+          <strong>Teammates unlock seamlessly</strong>
+          <p style="margin-top:6px;font-size:.93rem;">Each Ring 3/4 device creates its own local keypair (IndexedDB / iOS Keychain). A Steward wraps <code>org_sk</code> to that teammate's public key and stores only the locked wrap on the server.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-num">Step 3 • Public Ring 1 Sealing</div>
+          <strong>Check-ins &amp; Petitions lock before upload</strong>
+          <p style="margin-top:6px;font-size:.93rem;">Public browser fetches <code>org_pk</code>, seals name/contact/district locally with an ephemeral key, and POSTs ciphertext. Server never sees plaintext.</p>
+        </div>
+        <div class="flow-step">
+          <div class="flow-num">Step 4 • Server Stays Blind</div>
+          <strong><code>POD_ZK_MODE=1</code> has NO org key</strong>
+          <p style="margin-top:6px;font-size:.93rem;">Managed pods never create <code>data/master.key</code> for org data. Server only holds a separate cookie/invite signing key that cannot decrypt a single row.</p>
+        </div>
+      </div>
+
+      <div class="box teal">
+        <h3>Zero Breaking Changes for Self-Hosters</h3>
+        <ul>
+          <li><code>POD_ZK_MODE=0</code> (legacy self-hosted local mode): Keeps working exactly as today — all existing tests and local demo packs stay green.</li>
+          <li><code>POD_ZK_MODE=1</code> (Managed Pod mode): Refuses to write plaintext into sensitive columns (<code>handle_or_name</code>, <code>contact_enc</code>, <code>walk_stops.address/notes</code>, <code>staging_areas</code>, <code>org_pods.members_json</code>, <code>leader_huddle</code>, <code>ring3_briefs</code>, <code>activity_notes</code>) and stores <code>"[ZK-ENCRYPTED]"</code> alongside the client-encrypted <code>zk_envelope</code>.</li>
+          <li><strong>Push Notifications note (confirmed!):</strong> Phase 0 sets up the encrypted envelope format that Phase 1 local shift reminders (<code>.ics</code> + iOS on-device push) and Phase 2 silent remote push notifications ("new_update" ping → app fetches &amp; decrypts blob locally) will both use.</li>
+        </ul>
+      </div>
+
+      <div class="step">
+        <button class="btn" onclick="goTab('export')">Next: Real 1-Click Export →</button>
+      </div>
+    </section>
+
+    <!-- TAB 2: EXPORT -->
+    <section id="tab-export" class="panel">
+      <h2>2. Real 1-Click Export (2-Steward Approval → Actual Download)</h2>
+
+      <div class="answer">
+        <strong>Fixing the current gap:</strong> Today <code>POST /api/export/request</code> just returns <code>{"unlocked": true}</code> with nothing to download. In Phase 0, the 2nd Steward approval unlocks a real, portable download bundle in 1 click.
+      </div>
+
+      <div class="box">
+        <h3>How the 2-Steward Export Flow Works</h3>
+        <ol>
+          <li><strong>Steward A (Ring 4)</strong> clicks <em>Approve Export</em> → <code>POST /api/export/request</code> logs approval <code>1/2</code> (expires in 15 minutes).</li>
+          <li><strong>Steward B (distinct Ring 4 person)</strong> clicks <em>Approve Export</em> → server verifies 2 distinct Stewards, mints a <strong>single-use 5-minute download token</strong> in <code>export_grants</code> (bound to Steward B's session), and returns <code>{"unlocked": true, "download_token": "..."}</code>.</li>
+          <li><strong>1-Click Download:</strong> Browser calls <code>GET /api/export/download?token=...</code>. Server verifies &amp; burns the token (cannot be replayed), writes <code>EXPORT_DOWNLOADED</code> to <code>audit_log</code>, and streams a complete JSON bundle of all org tables.</li>
+          <li><strong>Zero-Knowledge Client Decryption:</strong> In <code>POD_ZK_MODE=1</code>, the server streams only encrypted envelopes. Steward B's unlocked browser decrypts them locally in memory and gives 3 instant buttons:
+            <ul>
+              <li><strong>Download People CSV</strong> (decrypted locally — opens in Excel/Numbers)</li>
+              <li><strong>Download Full Portable JSON</strong> (decrypted locally — 100% org-owned)</li>
+              <li><strong>Download Encrypted Backup JSON</strong> (safe to drop in Google Drive / USB stick)</li>
+            </ul>
+          </li>
+        </ol>
+      </div>
+
+      <div class="step">
+        <button class="btn plain" onclick="goTab('crypto')">← Back</button>
+        <button class="btn" onclick="goTab('csv')">Next: Encrypted CSV Importer →</button>
+      </div>
+    </section>
+
+    <!-- TAB 3: CSV IMPORTER -->
+    <section id="tab-csv" class="panel">
+      <h2>3. Client-Side Encrypted CSV Importer (Switch Off AN / NB / Mobilize)</h2>
+
+      <div class="answer">
+        <strong>Zero-Knowledge Migration:</strong> The raw CSV file <strong>never leaves the Steward's browser</strong>. JavaScript parses it locally, maps columns, seals every row with <code>org_pk</code>, and uploads only encrypted envelopes in batches of 50.
+      </div>
+
+      <div class="box">
+        <h3>Smart Column Mapping + Safety Guardrails</h3>
+        <ul>
+          <li><strong>Auto-detects exports from Action Network, NationBuilder, and Mobilize:</strong> recognizes <code>first_name</code> + <code>last_name</code> (or <code>name</code> / <code>handle</code>), <code>email</code>, <code>phone</code> / <code>mobile</code>, <code>zip_code</code> / <code>district</code>, and <code>stance</code> / <code>tags</code>.</li>
+          <li><strong>Live 5-Row Preview:</strong> Steward checks the mapping before anything uploads.</li>
+          <li><strong>Youth &amp; Anonymous Mode Hard Stop:</strong> If <code>anonymous_mode</code> or <code>youth_mode</code> is ON, the importer refuses to import emails or phone numbers (strips them or blocks import with a clear plain-English warning).</li>
+          <li><strong>Batch Endpoint:</strong> <code>POST /api/people/import-batch</code> (Ring 4 only, max 100 rows per batch, single SQLite transaction per batch, logs only <code>PEOPLE_IMPORTED count=N</code> — zero PII in logs).</li>
+        </ul>
+      </div>
+
+      <div class="step">
+        <button class="btn plain" onclick="goTab('export')">← Back</button>
+        <button class="btn" onclick="goTab('files')">Next: Exact Files &amp; APIs →</button>
+      </div>
+    </section>
+
+    <!-- TAB 4: FILES & APIS -->
+    <section id="tab-files" class="panel">
+      <h2>4. Exact Files, Schema Changes &amp; Endpoints</h2>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Crate / File</th>
+            <th>Type</th>
+            <th>What Changes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>Cargo.toml</code><br><code>crates/crypto-vault/Cargo.toml</code></td>
+            <td><span class="badge mod">Edit</span></td>
+            <td>Add audited pure-Rust crates: <code>p256</code> (with <code>ecdh</code>), <code>aes-gcm</code>, <code>hkdf</code>.</td>
+          </tr>
+          <tr>
+            <td><code>crates/crypto-vault/src/zk.rs</code><br><code>crates/crypto-vault/src/lib.rs</code></td>
+            <td><span class="badge add">New</span></td>
+            <td>Envelope v3 (<code>v3.&lt;ephem_pk&gt;.&lt;iv&gt;.&lt;ct&gt;</code>): P-256 ECDH + HKDF-SHA256 + AES-256-GCM seal/open + Steward device key wrapping + unit tests.</td>
+          </tr>
+          <tr>
+            <td><code>crates/mobile-ffi/src/lib.rs</code><br><code>crates/mobile-ffi/include/mobile_ffi.h</code></td>
+            <td><span class="badge mod">Edit</span></td>
+            <td>Expose C-FFI helpers (<code>gr_zk_generate_keypair</code>, <code>gr_zk_seal</code>, <code>gr_zk_open</code>, <code>gr_split_key_2_of_3</code>, <code>gr_recover_key</code>) so iOS shares the exact same Rust crypto.</td>
+          </tr>
+          <tr>
+            <td><code>crates/pod-server/src/db.rs</code></td>
+            <td><span class="badge mod">Edit</span></td>
+            <td>
+              • Add <code>zk_mode: bool</code> flag to <code>PodDb</code> (no org <code>master.key</code> when true).<br>
+              • Additive schema: <code>org_state.zk_org_pk</code>, <code>zk_key_wraps</code> table, <code>export_grants</code> table, and <code>zk_envelope TEXT</code> column on <code>people</code>, <code>walk_stops</code>, <code>staging_areas</code>, <code>org_pods</code>, <code>leader_huddle</code>, <code>ring3_briefs</code>, <code>activity_notes</code>.<br>
+              • Add <code>setup_zk_org</code>, <code>upsert_zk_key_wrap</code>, <code>list_my_zk_wrap</code>, <code>consume_export_grant</code>, <code>build_export_bundle</code>, <code>import_people_batch</code>.
+            </td>
+          </tr>
+          <tr>
+            <td><code>crates/pod-server/src/main.rs</code></td>
+            <td><span class="badge mod">Edit</span></td>
+            <td>
+              • Read <code>POD_ZK_MODE=1</code> env var.<br>
+              • New routes:<br>
+              <code>POST /api/zk/setup</code> (Ring 4: register <code>org_pk</code> + Steward #1 device wrap)<br>
+              <code>POST /api/zk/device-key</code> (Ring 3+: register device public key)<br>
+              <code>POST /api/zk/wrap-for-member</code> (Ring 4: upload wrapped <code>org_sk</code> for a Ring 3/4 member)<br>
+              <code>GET /api/zk/my-wrap</code> (Ring 3+: fetch my wrapped <code>org_sk</code>)<br>
+              <code>GET /api/export/download</code> (Ring 4: burn single-use token &amp; stream bundle)<br>
+              <code>POST /api/people/import-batch</code> (Ring 4: transactional batch import)
+            </td>
+          </tr>
+          <tr>
+            <td><code>crates/pod-server/src/ui.rs</code></td>
+            <td><span class="badge mod">Edit</span></td>
+            <td>
+              • Add native WebCrypto <code>GrassrootsZK</code> module inside <code>APP_JS</code> (zero external libs): P-256 seal/open, client-side GF(256) Shamir 2-of-3 split/recover, IndexedDB device key storage.<br>
+              • Add Steward UI cards: <strong>Zero-Knowledge Key Ceremony</strong>, <strong>1-Click Export (CSV / JSON / Encrypted Backup)</strong>, and <strong>Encrypted CSV Importer</strong>.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="step">
+        <button class="btn plain" onclick="goTab('csv')">← Back</button>
+        <button class="btn" onclick="goTab('tests')">Next: Proof &amp; Undo Safety →</button>
+      </div>
+    </section>
+
+    <!-- TAB 5: PROOF & UNDO -->
+    <section id="tab-tests" class="panel">
+      <h2>5. How We Prove It Works + Clean Undo Path</h2>
+
+      <div class="box green">
+        <h3>Automated Verification Checklist (Run Before Marking Done)</h3>
+        <ul>
+          <li><strong>Crypto Round-Trip &amp; Tamper Proof:</strong> Rust unit tests verify P-256 ECDH + AES-256-GCM seal/open, wrong-AAD rejection, bit-flip rejection, and 2-of-3 Shamir recovery.</li>
+          <li><strong>Zero-Plaintext SQLite Proof:</strong> An automated integration test boots <code>pod-server</code> in <code>POD_ZK_MODE=1</code>, runs a check-in + CSV import + leader huddle post, then scans the raw SQLite file bytes to assert that <strong>ZERO</strong> member names, emails, or phone numbers appear anywhere on disk — and that <code>master.key</code> is never created.</li>
+          <li><strong>Cross-Engine Proof (Rust ↔ WebCrypto):</strong> Automated Node/WebCrypto test verifies that ciphertext sealed by browser <code>SubtleCrypto</code> opens cleanly in Rust <code>crypto-vault</code> and vice versa.</li>
+          <li><strong>Export Security Proof:</strong> Verifies 1 Steward cannot download, 2 distinct Stewards unlock a single-use token, download succeeds once, and replay of the same token fails with <code>403/400</code>.</li>
+          <li><strong>CSV Safety Proof:</strong> Verifies Action Network / Mobilize CSV rows import cleanly, and Youth/Anonymous mode blocks email/phone import.</li>
+          <li><strong>Zero Regression:</strong> Full <code>cargo test --workspace</code> passes (all existing Phase 1/2 tests remain green).</li>
+        </ul>
+      </div>
+
+      <div class="box mustard">
+        <h3>Risk, Cost &amp; Undo Path</h3>
+        <ul>
+          <li><strong>Cost:</strong> \$0 (100% open-source pure-Rust crates + built-in browser WebCrypto).</li>
+          <li><strong>What could break if anything goes wrong:</strong> Only new ZK/export/import paths — legacy <code>POD_ZK_MODE=0</code> stays default for local dev so existing data &amp; demos keep running untouched.</li>
+          <li><strong>Undo path:</strong> We will work on a dedicated git branch (<code>feat/phase0-zk-export-import</code>) without touching <code>main</code> or pushing anything until you review and approve. Reverting is a single <code>git checkout main</code>.</li>
+        </ul>
+      </div>
+
+      <div class="step">
+        <button class="btn plain" onclick="goTab('files')">← Back</button>
+        <button class="btn" onclick="goTab('go')">Next: Approve to Build →</button>
+      </div>
+    </section>
+
+    <!-- TAB 6: APPROVE -->
+    <section id="tab-go" class="panel">
+      <h2>6. Ready to Build Phase 0?</h2>
+      <p>Nothing has been edited yet. Pick your preference below and copy to chat to kick off coding.</p>
+
+      <div class="box">
+        <fieldset data-group="action">
+          <legend>Green light for Phase 0?</legend>
+          <button type="button" class="choice" aria-pressed="true" data-val="Approved: create branch feat/phase0-zk-export-import and build Phase 0 (ZK v3 crypto + Real 1-Click Export + Encrypted CSV Importer) with full tests">
+            <span class="mark"></span>
+            <div><strong>Yes — Build Phase 0 on a New Branch</strong>
+            <span class="why">Implements crypto-vault v3, pod-server ZK mode, real 1-click export, client-side encrypted CSV importer, and full verification tests. No push/deploy without your next yes.</span></div>
+          </button>
+          <button type="button" class="choice" aria-pressed="false" data-val="Hold — let's adjust the Phase 0 plan first (see notes below)">
+            <span class="mark"></span>
+            <div><strong>Hold — I Want to Tweak Something First</strong>
+            <span class="why">Tell me what to change in the notes box below before we touch code.</span></div>
+          </button>
+        </fieldset>
+
+        <label style="font-weight:700;display:grid;gap:6px;margin-top:8px;">Notes or changes (optional):
+          <textarea id="notes" placeholder="Any tweaks to the crypto design, export formats, or CSV columns..."></textarea>
+        </label>
+
+        <div class="step">
+          <button type="button" class="btn" id="copyBtn">Copy Sign-Off for Chat</button>
+          <span id="copyStatus" class="ok" role="status"></span>
+        </div>
+        <pre id="summaryBox"></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+  const tabs = document.querySelectorAll('nav.rail button[data-tab]');
+  const panels = document.querySelectorAll('main section.panel');
+  function goTab(id) {
+    tabs.forEach(b => b.setAttribute('aria-current', b.dataset.tab === id ? 'true' : 'false'));
+    panels.forEach(p => p.classList.toggle('active', p.id === 'tab-' + id));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  tabs.forEach(b => b.addEventListener('click', () => goTab(b.dataset.tab)));
+
+  const notesEl = document.getElementById('notes');
+  document.querySelectorAll('fieldset[data-group] .choice').forEach(btn => {
+    btn.addEventListener('click', () => {
+      btn.parentElement.querySelectorAll('.choice').forEach(b => b.setAttribute('aria-pressed', 'false'));
+      btn.setAttribute('aria-pressed', 'true');
+      render();
+    });
+  });
+  notesEl.addEventListener('input', render);
+
+  function render() {
+    const val = document.querySelector('fieldset[data-group="action"] .choice[aria-pressed="true"]')?.dataset.val || '';
+    const notes = notesEl.value.trim();
+    const out = ['PHASE 0 PLAN SIGN-OFF:', val];
+    if (notes) out.push('Notes: ' + notes);
+    document.getElementById('summaryBox').textContent = out.join('\n');
+  }
+  render();
+
+  document.getElementById('copyBtn').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(document.getElementById('summaryBox').textContent);
+      document.getElementById('copyStatus').textContent = 'Copied! Paste it in chat.';
+    } catch {
+      document.getElementById('copyStatus').textContent = 'Select and copy the box below.';
+    }
+  });
+</script>
+</body>
+</html>

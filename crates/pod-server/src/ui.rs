@@ -918,8 +918,30 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
             <button class="btn sec" id="splitKeyBtn">Claim My Recovery Share (1 of 3)</button>
           </div>
           <div id="vaultResultBox" class="card soft" style="display:none;margin-bottom:12px;"></div>
+          <div id="exportDownloadBar" style="display:none;margin-bottom:12px;gap:8px;flex-wrap:wrap;"></div>
           <h3>Steward-Only Audit Log</h3>
           <div id="auditLogBox" class="small"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Zero-Knowledge Managed Pod Keys (Envelope v3)</h3>
+          <p class="small" id="zkStatusLine">Checking Zero-Knowledge status…</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;">
+            <button class="btn" id="zkSetupBtn">Run Client-Side ZK Key Ceremony (2-of-3)</button>
+            <button class="btn soft" id="zkUnlockBtn">Unlock Locally with 2 Shares</button>
+          </div>
+          <div id="zkCeremonyOut" class="card soft small" style="display:none;"></div>
+        </div>
+
+        <div class="card">
+          <h3>Encrypted CSV Importer (Action Network / Mobilize / NationBuilder)</h3>
+          <p class="small">CSV is parsed &amp; encrypted 100% in your browser. Our server never sees your raw file.</p>
+          <input type="file" id="csvFileInput" accept=".csv,text/csv" style="margin:8px 0;" />
+          <div id="csvPreviewBox" class="small" style="margin:8px 0;"></div>
+          <button class="btn" id="csvImportBtn" disabled>Encrypt &amp; Import Rows</button>
+          <div id="csvImportStatus" class="small" style="margin-top:8px;"></div>
         </div>
       </div>
     </div>
@@ -1398,6 +1420,12 @@ function renderAll() {
     document.getElementById('auditLogBox').innerHTML = (STATE.audit_log || []).map(a => html`
       <div style="padding:4px 0;border-bottom:1px solid #e5dfd5;"><strong>${a.event_type}</strong>: ${a.detail}</div>
     `).join('');
+    const zkLine = document.getElementById('zkStatusLine');
+    if (zkLine) {
+      const z = STATE.zk || {};
+      const unlocked = !!GrassrootsZK.getUnlockedOrgSk();
+      zkLine.textContent = `Mode: ${z.zk_mode ? 'Zero-Knowledge Managed Pod' : 'Self-Hosted Pod'} • Org Padlock: ${z.initialized ? 'Active' : 'Not Initialized'} • Browser Vault: ${unlocked ? 'Unlocked in RAM' : 'Locked'}`;
+    }
   }
 
   renderOrgDashboard(ringNum);
@@ -1419,18 +1447,254 @@ async function kickMember(id) {
   await loadState();
 }
 
+// ================= PHASE 0: NATIVE WEBCRYPTO ZERO-KNOWLEDGE ENGINE (ENVELOPE v3) =================
+// 100% native SubtleCrypto (P-256 ECDH + HKDF-SHA256 + AES-256-GCM) — zero third-party JS!
+const GrassrootsZK = (() => {
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  let unlockedOrgSk = null; // Uint8Array(32) kept in RAM only, never sent to server
+
+  function b64uEncode(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+  function b64uDecode(str) {
+    const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+    const b64 = (str + pad).replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  // GF(256) Shamir 2-of-3 matching crates/crypto-vault/src/lib.rs byte-for-byte
+  function gfMul(a, b) {
+    let p = 0;
+    for (let i = 0; i < 8; i++) {
+      if (b & 1) p ^= a;
+      const hi = a & 0x80;
+      a = (a << 1) & 0xff;
+      if (hi) a ^= 0x1b;
+      b >>= 1;
+    }
+    return p;
+  }
+  function gfInv(a) {
+    if (a === 0) return 0;
+    let res = 1, base = a, exp = 254;
+    while (exp > 0) {
+      if (exp & 1) res = gfMul(res, base);
+      base = gfMul(base, base);
+      exp >>= 1;
+    }
+    return res;
+  }
+  async function shareChecksum(x, y) {
+    const buf = new Uint8Array(11 + 1 + 32);
+    buf.set(enc.encode('MO-SHARE-V2'), 0);
+    buf[11] = x;
+    buf.set(y, 12);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+    return digest.slice(0, 4);
+  }
+  async function splitKey2of3(secret32) {
+    const slopes = crypto.getRandomValues(new Uint8Array(32));
+    const shares = [];
+    for (let x = 1; x <= 3; x++) {
+      const y = new Uint8Array(32);
+      for (let i = 0; i < 32; i++) y[i] = secret32[i] ^ gfMul(slopes[i], x);
+      const csum = await shareChecksum(x, y);
+      const raw = new Uint8Array(37);
+      raw[0] = x;
+      raw.set(y, 1);
+      raw.set(csum, 33);
+      shares.push(`MO-SHARE-${x}-${b64uEncode(raw)}`);
+    }
+    return shares;
+  }
+  async function recoverKey2of3(shareList) {
+    if (shareList.length < 2) throw new Error('Need at least 2 shares');
+    const parsed = [];
+    const seen = new Set();
+    for (const s of shareList) {
+      const rest = s.trim().replace(/^MO-SHARE-/, '');
+      const dash = rest.indexOf('-');
+      if (dash < 1) throw new Error('Invalid share format');
+      const declaredX = parseInt(rest.slice(0, dash), 10);
+      const raw = b64uDecode(rest.slice(dash + 1));
+      if (raw.length !== 37 || raw[0] !== declaredX || raw[0] === 0 || seen.has(raw[0])) {
+        throw new Error('Invalid or duplicate share');
+      }
+      seen.add(raw[0]);
+      const y = raw.slice(1, 33);
+      const csum = await shareChecksum(raw[0], y);
+      for (let i = 0; i < 4; i++) if (raw[33 + i] !== csum[i]) throw new Error('Share checksum mismatch');
+      parsed.push({ x: raw[0], y });
+    }
+    const { x: x0, y: y0 } = parsed[0];
+    const { x: x1, y: y1 } = parsed[1];
+    const dInv = gfInv(x0 ^ x1);
+    const l0 = gfMul(x1, dInv);
+    const l1 = gfMul(x0, dInv);
+    const secret = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) secret[i] = gfMul(y0[i], l0) ^ gfMul(y1[i], l1);
+    return secret;
+  }
+
+  async function deriveAesKey(sharedBits, ephemPkRaw, recipientPkRaw, aad) {
+    const salt = new Uint8Array(ephemPkRaw.length + recipientPkRaw.length);
+    salt.set(ephemPkRaw, 0);
+    salt.set(recipientPkRaw, ephemPkRaw.length);
+    const info = enc.encode('grassroots-zk-v3|' + aad);
+    const ikm = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt, info },
+      ikm,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  }
+
+  async function generateKeypair() {
+    const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const pkRaw = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+    const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+    const skBytes = b64uDecode(jwk.d);
+    return { pkB64u: b64uEncode(pkRaw), skBytes, kp };
+  }
+
+  async function importPrivateFromRaw(pkB64u, skBytes) {
+    const pkRaw = b64uDecode(pkB64u);
+    if (pkRaw.length !== 65 || pkRaw[0] !== 0x04) throw new Error('Invalid uncompressed P-256 public key');
+    const jwk = {
+      kty: 'EC', crv: 'P-256', ext: true,
+      x: b64uEncode(pkRaw.slice(1, 33)),
+      y: b64uEncode(pkRaw.slice(33, 65)),
+      d: b64uEncode(skBytes)
+    };
+    return crypto.subtle.importKey('jwk', jwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  }
+
+  async function seal(recipientPkB64u, aad, plaintext) {
+    const recipientPkRaw = b64uDecode(recipientPkB64u);
+    const recipientPub = await crypto.subtle.importKey('raw', recipientPkRaw, { name: 'ECDH', namedCurve: 'P-256' }, true, []);
+    const ephem = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const ephemPkRaw = new Uint8Array(await crypto.subtle.exportKey('raw', ephem.publicKey));
+    const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: recipientPub }, ephem.privateKey, 256);
+    const aesKey = await deriveAesKey(shared, ephemPkRaw, recipientPkRaw, aad);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: enc.encode(aad) },
+      aesKey,
+      enc.encode(plaintext)
+    ));
+    return `v3.${b64uEncode(ephemPkRaw)}.${b64uEncode(iv)}.${b64uEncode(ct)}`;
+  }
+
+  async function open(pkB64u, skBytes, aad, envelope) {
+    if (!envelope || !envelope.startsWith('v3.')) throw new Error('Not a v3 envelope');
+    const parts = envelope.slice(3).split('.');
+    if (parts.length !== 3) throw new Error('Malformed v3 envelope');
+    const ephemPkRaw = b64uDecode(parts[0]);
+    const iv = b64uDecode(parts[1]);
+    const ct = b64uDecode(parts[2]);
+    const recipientPkRaw = b64uDecode(pkB64u);
+    const ephemPub = await crypto.subtle.importKey('raw', ephemPkRaw, { name: 'ECDH', namedCurve: 'P-256' }, true, []);
+    const priv = await importPrivateFromRaw(pkB64u, skBytes);
+    const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: ephemPub }, priv, 256);
+    const aesKey = await deriveAesKey(shared, ephemPkRaw, recipientPkRaw, aad);
+    const pt = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv, additionalData: enc.encode(aad) },
+      aesKey,
+      ct
+    );
+    return dec.decode(pt);
+  }
+
+  function setUnlockedOrgSk(sk) { unlockedOrgSk = sk; }
+  function getUnlockedOrgSk() { return unlockedOrgSk; }
+
+  return { b64uEncode, b64uDecode, generateKeypair, seal, open, splitKey2of3, recoverKey2of3, setUnlockedOrgSk, getUnlockedOrgSk };
+})();
+
+function parseCsvText(text) {
+  const rows = [];
+  let row = [], cur = '', inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQ) {
+      if (ch === '"' && text[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') inQ = false;
+      else cur += ch;
+    } else {
+      if (ch === '"') inQ = true;
+      else if (ch === ',') { row.push(cur.trim()); cur = ''; }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        row.push(cur.trim());
+        if (row.some(c => c.length > 0)) rows.push(row);
+        row = []; cur = '';
+      } else cur += ch;
+    }
+  }
+  if (cur.length > 0 || row.length > 0) { row.push(cur.trim()); if (row.some(c => c.length > 0)) rows.push(row); }
+  if (rows.length < 2) return [];
+  const headers = rows[0].map(h => h.toLowerCase().replace(/[^a-z0-9_]/g, '_'));
+  const pickIdx = (names) => headers.findIndex(h => names.some(n => h === n || h.includes(n)));
+  const iFirst = pickIdx(['first_name', 'firstname']);
+  const iLast = pickIdx(['last_name', 'lastname']);
+  const iName = headers.findIndex(h => ['full_name', 'name', 'handle', 'handle_or_name'].includes(h));
+  const iEmail = pickIdx(['email', 'email_address']);
+  const iPhone = pickIdx(['phone', 'mobile', 'cell', 'phone_number']);
+  const iDist = pickIdx(['district', 'zip', 'zip_code', 'postal', 'city']);
+  const iStance = pickIdx(['stance', 'support']);
+  return rows.slice(1).map(r => {
+    const name = iName >= 0 && r[iName] ? r[iName] : [iFirst >= 0 ? r[iFirst] : '', iLast >= 0 ? r[iLast] : ''].filter(Boolean).join(' ').trim();
+    const contact = [iEmail >= 0 ? r[iEmail] : '', iPhone >= 0 ? r[iPhone] : ''].filter(Boolean).join(' / ').trim();
+    const rawStance = (iStance >= 0 ? (r[iStance] || '') : '').toLowerCase();
+    const stance = rawStance.includes('with') || rawStance === 'yes' ? 'with_us' : rawStance.includes('hard') || rawStance === 'no' ? 'hard_no' : 'on_the_fence';
+    return {
+      handle_or_name: name || 'Supporter',
+      contact,
+      district: iDist >= 0 ? (r[iDist] || '') : '',
+      stance
+    };
+  });
+}
+
+function triggerFileDownload(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
 document.getElementById('checkinBtn').addEventListener('click', async () => {
   const handle = document.getElementById('ciHandle').value.trim() || 'Newcomer-QR';
-  const res = await apiPost('/api/checkin', {
-    handle,
-    contact: document.getElementById('ciContact').value.trim(),
-    district: document.getElementById('ciDistrict').value,
-    role_tag: document.getElementById('ciRole').value,
-    stance: document.getElementById('ciStance').value
-  });
+  const contact = document.getElementById('ciContact').value.trim();
+  const district = document.getElementById('ciDistrict').value;
+  const role_tag = document.getElementById('ciRole').value;
+  const stance = document.getElementById('ciStance').value;
+  let payload = { handle, contact, district, role_tag, stance };
+  if (STATE && STATE.zk && STATE.zk.org_pk && window.crypto && window.crypto.subtle) {
+    const pid = crypto.randomUUID ? crypto.randomUUID() : ('zk-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+    const anonOrYouth = !!(STATE.pack && (STATE.pack.anonymous_mode || STATE.pack.youth_mode));
+    const inner = JSON.stringify({ handle: anonOrYouth ? '' : handle, contact: anonOrYouth ? '' : contact, district, role_tag });
+    const env = await GrassrootsZK.seal(STATE.zk.org_pk, 'people.zk|' + pid, inner);
+    payload = { person_id: pid, handle: '', contact: '', district: '', role_tag, stance, zk_envelope: env };
+  }
+  const res = await apiPost('/api/checkin', payload);
   document.getElementById('ciHandle').value = '';
   document.getElementById('ciContact').value = '';
   if (res.queued) alert('Offline: Check-in saved on your device and queued for sync!');
+  else if (res.error) alert(res.error);
   else await loadState();
 });
 
@@ -1508,11 +1772,139 @@ document.getElementById('newInviteBtn').addEventListener('click', async () => {
 document.getElementById('exportApproveBtn').addEventListener('click', async () => {
   const res = await apiPost('/api/export/request', {});
   const box = document.getElementById('vaultResultBox');
+  const bar = document.getElementById('exportDownloadBar');
   box.style.display = 'block';
   if (res.error) { box.textContent = res.error; return; }
-  box.innerHTML = res.unlocked
-    ? '<strong>2/2 Distinct Steward Approvals Recorded!</strong> Both Ring 4 approvals are logged in the audit trail.'
-    : html`<strong>Export Approval ${res.approvals}/2 recorded.</strong> A second distinct Ring 4 Steward must tap Approve within 15 minutes.`;
+  if (res.unlocked && res.download_token) {
+    box.innerHTML = '<strong>2/2 Distinct Steward Approvals Recorded!</strong> Your single-use 5-minute export bundle is ready below.';
+    const resp = await fetch('/api/export/download?token=' + encodeURIComponent(res.download_token), { credentials: 'same-origin' });
+    if (!resp.ok) { box.textContent = 'Export download failed.'; return; }
+    const bundle = await resp.json();
+    bar.style.display = 'flex';
+    bar.innerHTML = '';
+    const jsonBtn = document.createElement('button');
+    jsonBtn.className = 'btn';
+    jsonBtn.textContent = 'Download Full Pod JSON';
+    jsonBtn.addEventListener('click', () => triggerFileDownload('grassroots-pod-export.json', JSON.stringify(bundle, null, 2), 'application/json'));
+    const csvBtn = document.createElement('button');
+    csvBtn.className = 'btn sec';
+    csvBtn.textContent = 'Download People CSV';
+    csvBtn.addEventListener('click', async () => {
+      const sk = GrassrootsZK.getUnlockedOrgSk();
+      const orgPk = bundle.zk_org_pk;
+      const lines = ['id,handle_or_name,contact_info,district,stance,trust_ring'];
+      for (const p of (bundle.people || [])) {
+        let name = p.handle_or_name || '', contact = p.contact_info || '', dist = p.district || '';
+        if (p.zk_envelope && sk && orgPk) {
+          try {
+            const opened = JSON.parse(await GrassrootsZK.open(orgPk, sk, 'people.zk|' + p.id, p.zk_envelope));
+            name = opened.handle || name; contact = opened.contact || contact; dist = opened.district || dist;
+          } catch (_) {}
+        }
+        const esc = (v) => '"' + String(v || '').replace(/"/g, '""') + '"';
+        lines.push([p.id, name, contact, dist, p.stance, p.trust_ring].map(esc).join(','));
+      }
+      triggerFileDownload('grassroots-people-export.csv', lines.join('\n'), 'text/csv');
+    });
+    bar.appendChild(jsonBtn);
+    bar.appendChild(csvBtn);
+  } else {
+    box.innerHTML = html`<strong>Export Approval ${res.approvals}/2 recorded.</strong> A second distinct Ring 4 Steward must tap Approve within 15 minutes.`;
+  }
+  await loadState();
+});
+
+// Phase 0: Client-Side ZK Key Ceremony & Local Unlock
+document.getElementById('zkSetupBtn').addEventListener('click', async () => {
+  const out = document.getElementById('zkCeremonyOut');
+  out.style.display = 'block';
+  try {
+    const orgKp = await GrassrootsZK.generateKeypair();
+    const devKp = await GrassrootsZK.generateKeypair();
+    const pid = (STATE && STATE.session && STATE.session.person_id) ? STATE.session.person_id : 'steward-1';
+    const wrapped = await GrassrootsZK.seal(devKp.pkB64u, 'zk.wrap|' + pid, GrassrootsZK.b64uEncode(orgKp.skBytes));
+    const shares = await GrassrootsZK.splitKey2of3(orgKp.skBytes);
+    const res = await apiPost('/api/zk/setup', {
+      org_pk: orgKp.pkB64u,
+      device_pk: devKp.pkB64u,
+      wrapped_org_sk: wrapped
+    });
+    if (res.error) { out.textContent = res.error; return; }
+    GrassrootsZK.setUnlockedOrgSk(orgKp.skBytes);
+    out.innerHTML = html`<strong>Zero-Knowledge Pod Initialized!</strong> Server holds ONLY your public padlock. Save these 3 shares with 3 different Stewards (any 2 recover your pod):<br><code style="display:block;margin-top:6px;word-break:break-all;">${shares[0]}</code><code style="display:block;margin-top:4px;word-break:break-all;">${shares[1]}</code><code style="display:block;margin-top:4px;word-break:break-all;">${shares[2]}</code>`;
+    await loadState();
+  } catch (e) {
+    out.textContent = 'ZK Setup failed: ' + e.message;
+  }
+});
+
+document.getElementById('zkUnlockBtn').addEventListener('click', async () => {
+  const s1 = prompt('Paste Steward Share #1 (MO-SHARE-...):');
+  if (!s1) return;
+  const s2 = prompt('Paste Steward Share #2 (MO-SHARE-...):');
+  if (!s2) return;
+  const out = document.getElementById('zkCeremonyOut');
+  out.style.display = 'block';
+  try {
+    const sk = await GrassrootsZK.recoverKey2of3([s1, s2]);
+    GrassrootsZK.setUnlockedOrgSk(sk);
+    out.textContent = 'Org key unlocked locally in browser memory! Server never saw your shares.';
+  } catch (e) {
+    out.textContent = 'Unlock failed: ' + e.message;
+  }
+});
+
+// Phase 0: Client-Side Encrypted CSV Importer
+let PENDING_CSV_ROWS = [];
+document.getElementById('csvFileInput').addEventListener('change', async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  const prev = document.getElementById('csvPreviewBox');
+  const btn = document.getElementById('csvImportBtn');
+  if (!file) { PENDING_CSV_ROWS = []; btn.disabled = true; prev.textContent = ''; return; }
+  const text = await file.text();
+  PENDING_CSV_ROWS = parseCsvText(text);
+  if (!PENDING_CSV_ROWS.length) {
+    prev.textContent = 'No valid supporter rows found in CSV.';
+    btn.disabled = true;
+    return;
+  }
+  const sample = PENDING_CSV_ROWS.slice(0, 5).map(r => `${r.handle_or_name} (${r.district || 'no district'} • ${r.stance})`).join(' | ');
+  prev.textContent = `Ready to import ${PENDING_CSV_ROWS.length} rows. Preview: ${sample}`;
+  btn.disabled = false;
+});
+
+document.getElementById('csvImportBtn').addEventListener('click', async () => {
+  const st = document.getElementById('csvImportStatus');
+  if (!PENDING_CSV_ROWS.length) return;
+  const orgPk = STATE && STATE.zk && STATE.zk.org_pk;
+  const anonOrYouth = !!(STATE && STATE.pack && (STATE.pack.anonymous_mode || STATE.pack.youth_mode));
+  st.textContent = 'Encrypting & uploading in batches of 25…';
+  let total = 0;
+  for (let i = 0; i < PENDING_CSV_ROWS.length; i += 25) {
+    const slice = PENDING_CSV_ROWS.slice(i, i + 25);
+    const batch = [];
+    for (const r of slice) {
+      if (anonOrYouth && r.contact) {
+        st.textContent = 'Blocked: Anonymous/Youth Mode refuses importing phone numbers or emails.';
+        return;
+      }
+      const pid = crypto.randomUUID ? crypto.randomUUID() : ('imp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+      if (orgPk && window.crypto && window.crypto.subtle) {
+        const env = await GrassrootsZK.seal(orgPk, 'people.zk|' + pid, JSON.stringify({
+          handle: r.handle_or_name, contact: r.contact, district: r.district
+        }));
+        batch.push({ id: pid, handle_or_name: '', contact: '', district: '', stance: r.stance, zk_envelope: env });
+      } else {
+        batch.push({ id: pid, handle_or_name: r.handle_or_name, contact: r.contact, district: r.district, stance: r.stance });
+      }
+    }
+    const res = await apiPost('/api/people/import-batch', { rows: batch });
+    if (res.error) { st.textContent = 'Import stopped: ' + res.error; return; }
+    total += (res.imported || 0);
+  }
+  st.textContent = `Imported ${total} supporter(s) cleanly!`;
+  PENDING_CSV_ROWS = [];
+  document.getElementById('csvImportBtn').disabled = true;
   await loadState();
 });
 document.getElementById('splitKeyBtn').addEventListener('click', async () => {

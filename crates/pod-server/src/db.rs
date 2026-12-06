@@ -13,8 +13,8 @@ use core_domain::{
 };
 use crypto_vault::{
     canary_variant_index, decrypt_field_aad, encrypt_field_aad, generate_master_key,
-    load_or_create_master_key, new_share_slopes, recover_master_key, share_for_index, sign_token,
-    verify_token,
+    is_valid_zk_envelope_format, load_or_create_master_key, new_share_slopes, recover_master_key,
+    share_for_index, sign_token, verify_token, zk_validate_public_key,
 };
 use rand::{rngs::OsRng, RngCore};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -38,6 +38,39 @@ pub struct LeaderMessage {
     pub pod_name: String,
     pub body: String,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zk_envelope: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportPersonRow {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub handle_or_name: String,
+    #[serde(default)]
+    pub contact: String,
+    #[serde(default)]
+    pub district: String,
+    pub stance: Stance,
+    #[serde(default)]
+    pub zk_envelope: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZkMemberKeyStatus {
+    pub person_id: String,
+    pub handle_or_name: String,
+    pub trust_ring: u8,
+    pub device_pk: Option<String>,
+    pub has_wrap: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZkStateSummary {
+    pub zk_mode: bool,
+    pub initialized: bool,
+    pub org_pk: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +96,7 @@ pub struct PodDb {
     pub conn: Arc<Mutex<Connection>>,
     master_key: Arc<Zeroizing<[u8; 32]>>,
     pub packs: Vec<LocalPack>,
+    pub zk_mode: bool,
 }
 
 fn sha256_bytes(input: &str) -> Vec<u8> {
@@ -116,7 +150,47 @@ impl PodDb {
     /// Open an in-memory or ephemeral SQLite database (for tests).
     pub fn open(db_path: &str, packs: Vec<LocalPack>) -> Result<Self, String> {
         let key = Arc::new(Zeroizing::new(generate_master_key()));
-        Self::open_with_key(db_path, key, packs)
+        Self::open_with_key_mode(db_path, key, packs, false)
+    }
+
+    /// Open an in-memory or ephemeral SQLite database in strict Zero-Knowledge Managed Pod mode.
+    /// In ZK mode, the server never encrypts or decrypts org member data (keys live only on Steward devices).
+    pub fn open_zk(db_path: &str, packs: Vec<LocalPack>) -> Result<Self, String> {
+        let signing_key = Arc::new(Zeroizing::new(generate_master_key()));
+        Self::open_with_key_mode(db_path, signing_key, packs, true)
+    }
+
+    /// Open a file-backed SQLite database in Zero-Knowledge Managed Pod mode (`POD_ZK_MODE=1`).
+    /// Never creates or loads `master.key`; uses a separate `session_signing.key` strictly for HMAC invites.
+    pub fn open_file_zk(
+        db_path: &Path,
+        signing_key_path: &Path,
+        packs: Vec<LocalPack>,
+    ) -> Result<Self, String> {
+        if let Some(parent) = db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+        }
+        let db_str = db_path
+            .to_str()
+            .ok_or_else(|| "Invalid database path".to_string())?;
+        let signing_key = Arc::new(
+            load_or_create_master_key(signing_key_path, false)
+                .map_err(|e| format!("Session signing key error: {e}"))?,
+        );
+        let db = Self::open_with_key_mode(db_str, signing_key, packs, true)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(db_path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(db)
     }
 
     /// Open a file-backed SQLite database with a persistent 0600 master key and key-check verification.
@@ -179,6 +253,15 @@ impl PodDb {
         master_key: Arc<Zeroizing<[u8; 32]>>,
         packs: Vec<LocalPack>,
     ) -> Result<Self, String> {
+        Self::open_with_key_mode(db_path, master_key, packs, false)
+    }
+
+    pub fn open_with_key_mode(
+        db_path: &str,
+        master_key: Arc<Zeroizing<[u8; 32]>>,
+        packs: Vec<LocalPack>,
+        zk_mode: bool,
+    ) -> Result<Self, String> {
         let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -192,6 +275,7 @@ impl PodDb {
             conn: Arc::new(Mutex::new(conn)),
             master_key,
             packs,
+            zk_mode,
         };
         db.init_schema().map_err(|e| e.to_string())?;
 
@@ -216,17 +300,19 @@ impl PodDb {
         };
 
         if has_org > 0 {
-            let kcv = existing_kcv
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    "Database predates key storage (missing key_check); start with a fresh DATA_DIR"
-                        .to_string()
-                })?;
-            let pt = decrypt_field_aad(&db.master_key, "org_state.key_check|1", &kcv).map_err(
-                |_| "Master key does not match existing database key_check".to_string(),
-            )?;
-            if pt != "kcv-v1" {
-                return Err("Master key verification value mismatch".to_string());
+            if !zk_mode {
+                let kcv = existing_kcv
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "Database predates key storage (missing key_check); start with a fresh DATA_DIR"
+                            .to_string()
+                    })?;
+                let pt = decrypt_field_aad(&db.master_key, "org_state.key_check|1", &kcv).map_err(
+                    |_| "Master key does not match existing database key_check".to_string(),
+                )?;
+                if pt != "kcv-v1" {
+                    return Err("Master key verification value mismatch".to_string());
+                }
             }
         } else if !db.packs.is_empty() {
             let first = db.packs[0].clone();
@@ -426,6 +512,24 @@ impl PodDb {
                 headline TEXT NOT NULL,
                 tries INTEGER NOT NULL DEFAULT 0,
                 converted INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS zk_device_keys (
+                person_id TEXT PRIMARY KEY,
+                device_pk TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS zk_key_wraps (
+                person_id TEXT PRIMARY KEY,
+                wrapped_org_sk TEXT NOT NULL,
+                wrapped_by TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS export_grants (
+                token_hash BLOB PRIMARY KEY,
+                steward_person_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0
             );",
         )?;
         let _ = c.execute(
@@ -433,7 +537,15 @@ impl PodDb {
             [],
         );
         let _ = c.execute("ALTER TABLE org_state ADD COLUMN key_check TEXT", []);
+        let _ = c.execute("ALTER TABLE org_state ADD COLUMN zk_org_pk TEXT", []);
         let _ = c.execute("ALTER TABLE invites ADD COLUMN code_hash BLOB", []);
+        let _ = c.execute("ALTER TABLE people ADD COLUMN zk_envelope TEXT", []);
+        let _ = c.execute("ALTER TABLE walk_stops ADD COLUMN zk_envelope TEXT", []);
+        let _ = c.execute("ALTER TABLE staging_areas ADD COLUMN zk_envelope TEXT", []);
+        let _ = c.execute("ALTER TABLE org_pods ADD COLUMN zk_envelope TEXT", []);
+        let _ = c.execute("ALTER TABLE leader_huddle ADD COLUMN zk_envelope TEXT", []);
+        let _ = c.execute("ALTER TABLE ring3_briefs ADD COLUMN zk_envelope TEXT", []);
+        let _ = c.execute("ALTER TABLE activity_notes ADD COLUMN zk_envelope TEXT", []);
         Ok(())
     }
 
@@ -448,8 +560,12 @@ impl PodDb {
                 .map_err(|e| e.to_string())?;
         }
 
-        let kcv = encrypt_field_aad(&self.master_key, "org_state.key_check|1", "kcv-v1")
-            .map_err(|e| e.to_string())?;
+        let kcv = if self.zk_mode {
+            String::new()
+        } else {
+            encrypt_field_aad(&self.master_key, "org_state.key_check|1", "kcv-v1")
+                .map_err(|e| e.to_string())?
+        };
         let clean_pack = sanitize_pack_for_storage(pack);
         let pack_json = serde_json::to_string(&clean_pack).map_err(|e| e.to_string())?;
 
@@ -520,6 +636,7 @@ impl PodDb {
                 .map_err(|e| e.to_string())?;
             }
 
+            if !self.zk_mode {
             for p in &pack.sample_people {
                 let aad = format!("people.contact_enc|{}", p.id);
                 let enc = encrypt_field_aad(&self.master_key, &aad, &p.contact_info)
@@ -542,6 +659,7 @@ impl PodDb {
                     ],
                 )
                 .map_err(|e| e.to_string())?;
+            }
             }
 
             for r in &pack.sample_walk_routes {
@@ -572,6 +690,7 @@ impl PodDb {
                 }
             }
 
+            if !self.zk_mode {
             for b in &pack.sample_briefs {
                 let aad = format!("ring3_briefs.body_enc|{}", b.id);
                 let enc = encrypt_field_aad(&self.master_key, &aad, &b.body_template)
@@ -593,6 +712,7 @@ impl PodDb {
                     ],
                 )
                 .map_err(|e| e.to_string())?;
+            }
             }
 
             for sa in &pack.staging_areas {
@@ -632,6 +752,7 @@ impl PodDb {
                 .map_err(|e| e.to_string())?;
             }
 
+            if !self.zk_mode {
             let org_msg_id = uuid::Uuid::new_v4().to_string();
             let org_msg_enc = encrypt_field_aad(
                 &self.master_key,
@@ -666,6 +787,7 @@ impl PodDb {
                     ],
                 )
                 .map_err(|e| e.to_string())?;
+            }
             }
 
             let channels = [
@@ -862,6 +984,22 @@ impl PodDb {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Permanently deletes the signed-in user's sessions and person record (App Store 5.1.1(v)).
+    pub fn delete_self_account(&self, person_id: &str) -> Result<(), String> {
+        self.with_tx(|tx| {
+            tx.execute("DELETE FROM sessions WHERE person_id = ?1", params![person_id])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM people WHERE id = ?1", params![person_id])
+                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('account_self_deleted', 'member removed own pod account', ?1)",
+                params![Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
     }
 
     // ---------- Org State & Pack ----------
@@ -1185,7 +1323,7 @@ impl PodDb {
         let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c
             .prepare(
-                "SELECT id, sender, sender_role, pod_name, body_enc, created_at FROM leader_huddle ORDER BY created_at DESC",
+                "SELECT id, sender, sender_role, pod_name, body_enc, created_at, zk_envelope FROM leader_huddle ORDER BY created_at DESC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -1197,19 +1335,24 @@ impl PodDb {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, sender, sender_role, pod_name, enc, created_at) =
+            let (id, sender, sender_role, pod_name, enc, created_at, zk_envelope) =
                 row.map_err(|e| e.to_string())?;
-            let aad = format!("leader_huddle.body_enc|{id}");
-            let body = match decrypt_field_aad(&self.master_key, &aad, &enc) {
-                Ok(b) => b,
-                Err(_) => {
-                    eprintln!("[pod-server] warning: failed to decrypt leader_huddle row id={id}");
-                    "[Undecryptable row — check master.key]".to_string()
+            let body = if zk_envelope.is_some() {
+                "[ZK-ENCRYPTED]".to_string()
+            } else {
+                let aad = format!("leader_huddle.body_enc|{id}");
+                match decrypt_field_aad(&self.master_key, &aad, &enc) {
+                    Ok(b) => b,
+                    Err(_) => {
+                        eprintln!("[pod-server] warning: failed to decrypt leader_huddle row id={id}");
+                        "[Undecryptable row — check master.key]".to_string()
+                    }
                 }
             };
             out.push(LeaderMessage {
@@ -1219,6 +1362,7 @@ impl PodDb {
                 pod_name,
                 body,
                 created_at,
+                zk_envelope,
             });
         }
         Ok(out)
@@ -1232,27 +1376,70 @@ impl PodDb {
         body: &str,
         actor_id: &str,
     ) -> Result<LeaderMessage, String> {
+        self.add_leader_message_with_zk(None, sender, sender_role, pod_name, body, None, actor_id)
+    }
+
+    pub fn add_leader_message_with_zk(
+        &self,
+        explicit_id: Option<&str>,
+        sender: &str,
+        sender_role: &str,
+        pod_name: &str,
+        body: &str,
+        zk_envelope: Option<&str>,
+        actor_id: &str,
+    ) -> Result<LeaderMessage, String> {
+        let id = explicit_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let (enc, clean_body, stored_zk) = if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid ZK envelope format".to_string());
+            }
+            (
+                "[ZK-ENCRYPTED]".to_string(),
+                "[ZK-ENCRYPTED]".to_string(),
+                Some(env.to_string()),
+            )
+        } else {
+            if self.zk_mode && self.zk_org_pk().ok().flatten().is_some() {
+                return Err(
+                    "Zero-Knowledge mode requires client-encrypted zk_envelope for leader huddle"
+                        .to_string(),
+                );
+            }
+            let aad = format!("leader_huddle.body_enc|{id}");
+            let enc = encrypt_field_aad(&self.master_key, &aad, body.trim())
+                .map_err(|e| e.to_string())?;
+            (enc, body.trim().to_string(), None)
+        };
         let msg = LeaderMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            sender: sender.trim().to_string(),
+            id: id.clone(),
+            sender: if stored_zk.is_some() {
+                sender_role.trim().to_string()
+            } else {
+                sender.trim().to_string()
+            },
             sender_role: sender_role.trim().to_string(),
             pod_name: pod_name.trim().to_string(),
-            body: body.trim().to_string(),
+            body: clean_body,
             created_at: Utc::now().to_rfc3339(),
+            zk_envelope: stored_zk.clone(),
         };
-        let aad = format!("leader_huddle.body_enc|{}", msg.id);
-        let enc = encrypt_field_aad(&self.master_key, &aad, &msg.body).map_err(|e| e.to_string())?;
         self.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO leader_huddle (id, sender, sender_role, pod_name, body_enc, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO leader_huddle (id, sender, sender_role, pod_name, body_enc, created_at, zk_envelope)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     msg.id,
                     msg.sender,
                     msg.sender_role,
                     msg.pod_name,
                     enc,
-                    msg.created_at
+                    msg.created_at,
+                    stored_zk
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -2073,9 +2260,10 @@ impl PodDb {
     pub fn request_export_approval(
         &self,
         steward_person_id: &str,
-    ) -> Result<(usize, bool), String> {
+    ) -> Result<(usize, bool, Option<String>), String> {
         let cutoff = (Utc::now() - Duration::minutes(15)).to_rfc3339();
-        let now = Utc::now().to_rfc3339();
+        let now_dt = Utc::now();
+        let now = now_dt.to_rfc3339();
         self.with_tx(|tx| {
             // Expire stale approvals older than 15 minutes
             tx.execute(
@@ -2109,14 +2297,26 @@ impl PodDb {
             .map_err(|e| e.to_string())?;
 
             let unlocked = count >= 2;
-            if unlocked {
+            let download_token = if unlocked {
                 tx.execute(
                     "DELETE FROM export_approvals WHERE request_id = 'active'",
                     [],
                 )
                 .map_err(|e| e.to_string())?;
-            }
-            Ok((count.min(2), unlocked))
+                let raw_tok = random_token_b64();
+                let tok_hash = sha256_bytes(&raw_tok);
+                let exp = (now_dt + Duration::minutes(5)).to_rfc3339();
+                tx.execute(
+                    "INSERT INTO export_grants (token_hash, steward_person_id, created_at, expires_at, used)
+                     VALUES (?1, ?2, ?3, ?4, 0)",
+                    params![tok_hash, steward_person_id, now, exp],
+                )
+                .map_err(|e| e.to_string())?;
+                Some(raw_tok)
+            } else {
+                None
+            };
+            Ok((count.min(2), unlocked, download_token))
         })
     }
 
@@ -2527,5 +2727,475 @@ impl PodDb {
             params![note_id],
         )?;
         Ok(())
+    }
+
+    // ---------- Phase 0: Zero-Knowledge Managed Pod, Real Export & Encrypted CSV Import ----------
+
+    pub fn zk_org_pk(&self) -> Result<Option<String>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        c.query_row("SELECT zk_org_pk FROM org_state WHERE id = 1", [], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .optional()
+        .map_err(|e| e.to_string())
+        .map(|o| o.flatten().filter(|s| !s.is_empty()))
+    }
+
+    pub fn zk_state_summary(&self) -> Result<ZkStateSummary, String> {
+        let org_pk = self.zk_org_pk()?;
+        Ok(ZkStateSummary {
+            zk_mode: self.zk_mode,
+            initialized: org_pk.is_some(),
+            org_pk,
+        })
+    }
+
+    /// One-time client-side Zero-Knowledge Pod setup: registers public `org_pk` and Steward #1's device wrap.
+    /// Server NEVER sees `org_sk` or Shamir shares.
+    pub fn setup_zk_org(
+        &self,
+        steward_person_id: &str,
+        org_pk: &str,
+        steward_device_pk: &str,
+        wrapped_org_sk: &str,
+    ) -> Result<ZkStateSummary, String> {
+        zk_validate_public_key(org_pk)
+            .map_err(|_| "Invalid P-256 uncompressed org_pk".to_string())?;
+        zk_validate_public_key(steward_device_pk)
+            .map_err(|_| "Invalid P-256 uncompressed device_pk".to_string())?;
+        if !is_valid_zk_envelope_format(wrapped_org_sk) {
+            return Err("Invalid v3 wrapped_org_sk envelope".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            let existing: Option<String> = tx
+                .query_row("SELECT zk_org_pk FROM org_state WHERE id = 1", [], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+                .optional()
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .filter(|s| !s.is_empty());
+            if existing.is_some() {
+                return Err(
+                    "Zero-Knowledge org public key is already initialized and cannot be overwritten"
+                        .to_string(),
+                );
+            }
+            tx.execute(
+                "UPDATE org_state SET zk_org_pk = ?1 WHERE id = 1",
+                params![org_pk.trim()],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO zk_device_keys (person_id, device_pk, updated_at) VALUES (?1, ?2, ?3)",
+                params![steward_person_id, steward_device_pk.trim(), now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT OR REPLACE INTO zk_key_wraps (person_id, wrapped_org_sk, wrapped_by, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                params![steward_person_id, wrapped_org_sk.trim(), steward_person_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ZK_ORG_INITIALIZED', ?1, ?2)",
+                params![format!("steward={steward_person_id}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(ZkStateSummary {
+                zk_mode: self.zk_mode,
+                initialized: true,
+                org_pk: Some(org_pk.trim().to_string()),
+            })
+        })
+    }
+
+    /// Ring 3/4 member registers their browser/phone P-256 public key so a Steward can wrap `org_sk` for them.
+    pub fn register_zk_device_key(
+        &self,
+        person_id: &str,
+        device_pk: &str,
+    ) -> Result<(), String> {
+        zk_validate_public_key(device_pk)
+            .map_err(|_| "Invalid P-256 uncompressed device_pk".to_string())?;
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO zk_device_keys (person_id, device_pk, updated_at) VALUES (?1, ?2, ?3)",
+                params![person_id, device_pk.trim(), now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ZK_DEVICE_KEY_REGISTERED', ?1, ?2)",
+                params![format!("person={person_id}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
+    /// Ring 4 Steward uploads an encrypted wrap of `org_sk` for another Ring 3/4 member's device.
+    pub fn wrap_zk_for_member(
+        &self,
+        steward_person_id: &str,
+        target_person_id: &str,
+        wrapped_org_sk: &str,
+    ) -> Result<(), String> {
+        if !is_valid_zk_envelope_format(wrapped_org_sk) {
+            return Err("Invalid v3 wrapped_org_sk envelope".to_string());
+        }
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            let target_ring: Option<u8> = tx
+                .query_row(
+                    "SELECT trust_ring FROM people WHERE id = ?1",
+                    params![target_person_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            match target_ring {
+                Some(r) if r >= 3 => {}
+                Some(_) => {
+                    return Err("Only Ring 3 Core or Ring 4 Stewards can receive an org key wrap".to_string());
+                }
+                None => return Err("Target member not found".to_string()),
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO zk_key_wraps (person_id, wrapped_org_sk, wrapped_by, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                params![target_person_id, wrapped_org_sk.trim(), steward_person_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ZK_KEY_WRAPPED', ?1, ?2)",
+                params![format!("steward={steward_person_id} target={target_person_id}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
+    pub fn list_zk_member_statuses(&self) -> Result<Vec<ZkMemberKeyStatus>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT p.id, p.handle_or_name, p.trust_ring, d.device_pk, w.person_id
+                 FROM people p
+                 LEFT JOIN zk_device_keys d ON d.person_id = p.id
+                 LEFT JOIN zk_key_wraps w ON w.person_id = p.id
+                 WHERE p.trust_ring >= 3
+                 ORDER BY p.trust_ring DESC, p.handle_or_name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let wrap_pid: Option<String> = r.get(4)?;
+                Ok(ZkMemberKeyStatus {
+                    person_id: r.get(0)?,
+                    handle_or_name: r.get(1)?,
+                    trust_ring: r.get(2)?,
+                    device_pk: r.get(3)?,
+                    has_wrap: wrap_pid.is_some(),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn get_my_zk_wrap(&self, person_id: &str) -> Result<serde_json::Value, String> {
+        let org_pk = self.zk_org_pk()?;
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let dev_pk: Option<String> = c
+            .query_row(
+                "SELECT device_pk FROM zk_device_keys WHERE person_id = ?1",
+                params![person_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let wrapped: Option<String> = c
+            .query_row(
+                "SELECT wrapped_org_sk FROM zk_key_wraps WHERE person_id = ?1",
+                params![person_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "zk_mode": self.zk_mode,
+            "initialized": org_pk.is_some(),
+            "org_pk": org_pk,
+            "person_id": person_id,
+            "has_device_key": dev_pk.is_some(),
+            "wrapped_org_sk": wrapped
+        }))
+    }
+
+    /// Returns a map of `person_id -> zk_envelope` for attaching opaque ZK blobs to Ring 3/4 state.
+    pub fn list_people_zk_envelopes(&self) -> Result<HashMap<String, String>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT id, zk_envelope FROM people WHERE zk_envelope IS NOT NULL AND zk_envelope <> ''")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (id, env) = row.map_err(|e| e.to_string())?;
+            map.insert(id, env);
+        }
+        Ok(map)
+    }
+
+    /// Check-in supporting client-side sealed `zk_envelope` (required in `POD_ZK_MODE=1` once `org_pk` is initialized).
+    pub fn add_checkin_with_zk(
+        &self,
+        explicit_pid: Option<&str>,
+        handle: &str,
+        contact: &str,
+        district: &str,
+        stance: Stance,
+        role_tag: &str,
+        zk_envelope: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let pack = self.active_pack()?;
+        let has_org_pk = self.zk_org_pk()?.is_some();
+
+        if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope format".to_string());
+            }
+            if (pack.anonymous_mode || pack.youth_mode) && !contact.trim().is_empty() {
+                return Err(
+                    "Anonymous/Youth Mode does not accept phone numbers or email addresses"
+                        .to_string(),
+                );
+            }
+            let pid = explicit_pid
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+                .map(String::from)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let stance_s =
+                serde_json::to_string(&stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
+            return self.with_tx(|tx| {
+                let stored_handle = if pack.anonymous_mode || pack.youth_mode {
+                    unique_codename(tx)?
+                } else {
+                    "[ZK-ENCRYPTED]".to_string()
+                };
+                tx.execute(
+                    "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode, zk_envelope)
+                     VALUES (?1, ?2, '', 1, 'Self-QR', ?3, '', 0.0, 0, ?4)",
+                    params![pid, stored_handle, stance_s.trim_matches('"'), env],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO rsvps (id, person_handle, role_tag, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        uuid::Uuid::new_v4().to_string(),
+                        if pack.anonymous_mode || pack.youth_mode { &stored_handle } else { "[ZK-ENCRYPTED]" },
+                        role_tag.trim(),
+                        Utc::now().to_rfc3339()
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('qr_checkin', 'Ring 1 ZK check-in', ?1)",
+                    params![Utc::now().to_rfc3339()],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok((pid, stored_handle))
+            });
+        }
+
+        if self.zk_mode && has_org_pk {
+            return Err(
+                "Zero-Knowledge mode requires client-encrypted zk_envelope for check-in"
+                    .to_string(),
+            );
+        }
+        self.add_checkin(handle, contact, district, stance, role_tag)
+    }
+
+    /// Consume a single-use 2-Steward export grant and build a complete portable JSON bundle.
+    /// In `zk_mode`, returns opaque `zk_envelope` rows untouched so only the Steward's device can decrypt.
+    pub fn consume_export_grant_and_build_bundle(
+        &self,
+        steward_person_id: &str,
+        raw_token: &str,
+    ) -> Result<serde_json::Value, String> {
+        let token_hash = sha256_bytes(raw_token.trim());
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            let updated = tx
+                .execute(
+                    "UPDATE export_grants SET used = 1
+                     WHERE token_hash = ?1 AND steward_person_id = ?2 AND used = 0 AND expires_at > ?3",
+                    params![token_hash, steward_person_id, now],
+                )
+                .map_err(|e| e.to_string())?;
+            if updated != 1 {
+                return Err(
+                    "Invalid, expired, or already-used 2-Steward export token".to_string(),
+                );
+            }
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('EXPORT_DOWNLOADED', ?1, ?2)",
+                params![format!("steward={steward_person_id}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
+
+        let pack = self.active_pack()?;
+        let zk = self.zk_state_summary()?;
+        let campaigns = self.list_campaigns().map_err(|e| e.to_string())?;
+        let loops = self.list_loops().map_err(|e| e.to_string())?;
+        let walk_routes = self.list_walk_routes().map_err(|e| e.to_string())?;
+        let staging_areas = self.list_staging_areas().map_err(|e| e.to_string())?;
+        let pods = self.list_pods().map_err(|e| e.to_string())?;
+        let leader_huddle = self.list_leader_messages()?;
+        let pulses = self.list_pulses().map_err(|e| e.to_string())?;
+        let people_raw = self.list_people_steward()?;
+        let envelopes = self.list_people_zk_envelopes()?;
+        let people_out: Vec<serde_json::Value> = people_raw
+            .into_iter()
+            .map(|p| {
+                let env = envelopes.get(&p.id).cloned();
+                serde_json::json!({
+                    "id": p.id,
+                    "handle_or_name": p.handle_or_name,
+                    "contact_info": if self.zk_mode { None } else { p.contact_info },
+                    "trust_ring": p.trust_ring,
+                    "vouched_by": p.vouched_by,
+                    "stance": p.stance,
+                    "district": p.district,
+                    "hours_logged": p.hours_logged,
+                    "rest_mode": p.rest_mode,
+                    "zk_envelope": env
+                })
+            })
+            .collect();
+
+        Ok(serde_json::json!({
+            "export_version": 1,
+            "exported_at": Utc::now().to_rfc3339(),
+            "zk_mode": zk.zk_mode,
+            "zk_org_pk": zk.org_pk,
+            "pack": pack,
+            "campaigns": campaigns,
+            "mobius_loops": loops,
+            "people": people_out,
+            "walk_routes": walk_routes,
+            "staging_areas": staging_areas,
+            "pods": pods,
+            "leader_huddle": leader_huddle,
+            "pulses": pulses
+        }))
+    }
+
+    /// Transactional batch importer for client-parsed CSVs (Action Network / NationBuilder / Mobilize).
+    /// Enforces Youth/Anonymous Mode PII refusal and `POD_ZK_MODE=1` client-encryption requirement.
+    pub fn import_people_batch(
+        &self,
+        steward_person_id: &str,
+        rows: &[ImportPersonRow],
+    ) -> Result<usize, String> {
+        if rows.is_empty() {
+            return Err("Import batch cannot be empty".to_string());
+        }
+        if rows.len() > 100 {
+            return Err("Import batch exceeds maximum of 100 rows per request".to_string());
+        }
+        let pack = self.active_pack()?;
+        let has_org_pk = self.zk_org_pk()?.is_some();
+
+        for (idx, row) in rows.iter().enumerate() {
+            if (pack.anonymous_mode || pack.youth_mode) && !row.contact.trim().is_empty() {
+                return Err(format!(
+                    "Row {}: Anonymous/Youth Mode refuses importing phone numbers or emails",
+                    idx + 1
+                ));
+            }
+            if let Some(ref env) = row.zk_envelope {
+                if !is_valid_zk_envelope_format(env) {
+                    return Err(format!("Row {}: Invalid v3 zk_envelope", idx + 1));
+                }
+            } else if self.zk_mode && has_org_pk {
+                return Err(format!(
+                    "Row {}: Zero-Knowledge mode requires client-encrypted zk_envelope",
+                    idx + 1
+                ));
+            }
+        }
+
+        self.with_tx(|tx| {
+            let mut inserted = 0usize;
+            for row in rows {
+                let pid = row
+                    .id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                    .map(String::from)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let stance_s = serde_json::to_string(&row.stance)
+                    .unwrap_or_else(|_| "\"on_the_fence\"".into());
+
+                if let Some(ref env) = row.zk_envelope {
+                    let stored_handle = if pack.anonymous_mode || pack.youth_mode {
+                        unique_codename(tx)?
+                    } else {
+                        "[ZK-ENCRYPTED]".to_string()
+                    };
+                    tx.execute(
+                        "INSERT OR IGNORE INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode, zk_envelope)
+                         VALUES (?1, ?2, '', 1, 'CSV-Import', ?3, '', 0.0, 0, ?4)",
+                        params![pid, stored_handle, stance_s.trim_matches('"'), env],
+                    )
+                    .map_err(|e| e.to_string())?;
+                } else {
+                    let safe_handle = if pack.anonymous_mode || pack.youth_mode {
+                        unique_codename(tx)?
+                    } else if row.handle_or_name.trim().is_empty() {
+                        unique_codename(tx)?
+                    } else {
+                        row.handle_or_name.trim().to_string()
+                    };
+                    let safe_contact = if pack.anonymous_mode || pack.youth_mode {
+                        ""
+                    } else {
+                        row.contact.trim()
+                    };
+                    let aad = format!("people.contact_enc|{pid}");
+                    let enc = encrypt_field_aad(&self.master_key, &aad, safe_contact)
+                        .map_err(|e| e.to_string())?;
+                    tx.execute(
+                        "INSERT OR IGNORE INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                         VALUES (?1, ?2, ?3, 1, 'CSV-Import', ?4, ?5, 0.0, 0)",
+                        params![
+                            pid,
+                            safe_handle,
+                            enc,
+                            stance_s.trim_matches('"'),
+                            row.district.trim()
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                inserted += 1;
+            }
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('PEOPLE_IMPORTED', ?1, ?2)",
+                params![
+                    format!("steward={steward_person_id} count={inserted}"),
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(inserted)
+        })
     }
 }

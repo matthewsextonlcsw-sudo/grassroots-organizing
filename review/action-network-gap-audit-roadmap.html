@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>[GRASSROOTS] Feature Gap Audit &amp; Zero-Knowledge Roadmap</title>
+<style>
+  :root {
+    --paper: #faf8f4; --card: #fffdf8; --ink: #1b1a18; --soft: #4a4640; --line: #d9d0c1;
+    --brick: #b83a24; --brick-deep: #8c2817; --mustard: #e9a820; --mustard-soft: #fbe9b4;
+    --teal: #1f6f6a; --teal-soft: #d9ecea; --green-soft: #e2f1df; --red-soft: #fbe3de;
+    --blue-soft: #e1ebf7; --slate: #2f3b4c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  h1, h2, h3, h4 { font-family: ui-rounded, system-ui, sans-serif; line-height: 1.2; margin: 0; }
+  h1 { font-size: 1.75rem; }
+  h2 { font-size: 1.45rem; }
+  h3 { font-size: 1.12rem; }
+  p { margin: 0; }
+  code { font: .88em ui-monospace, Menlo, monospace; background: #f0ebe1; padding: 1px 6px; border-radius: 5px; }
+  button { font: inherit; cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--teal); outline-offset: 2px; }
+
+  header.top { border-bottom: 2px solid var(--ink); background: var(--mustard-soft); padding: 18px 24px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; }
+  header.top p { margin-top: 5px; max-width: 72ch; color: var(--soft); }
+  .label { font-weight: 800; letter-spacing: .08em; text-transform: uppercase; font-size: .78rem; color: var(--brick-deep); }
+  .rule-pill { background: var(--ink); color: #fff; padding: 8px 14px; border-radius: 10px; font-weight: 700; font-size: .9rem; }
+
+  .layout { display: grid; grid-template-columns: 310px minmax(0, 1fr); min-height: calc(100vh - 108px); }
+  nav.rail { border-right: 2px solid var(--ink); background: var(--card); padding: 14px 10px 30px; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; }
+  nav.rail h3 { margin: 14px 8px 6px; font-size: .75rem; letter-spacing: .1em; text-transform: uppercase; color: var(--soft); }
+  nav.rail button { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 8px; align-items: start; width: 100%; text-align: left;
+    background: none; border: 2px solid transparent; border-radius: 10px; padding: 9px 8px; color: var(--ink); font-size: .95rem; line-height: 1.3; margin-bottom: 4px; }
+  nav.rail button:hover { background: var(--mustard-soft); }
+  nav.rail button[aria-current="true"] { border-color: var(--ink); background: var(--mustard-soft); font-weight: 700; }
+  .dot { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--ink); background: var(--card); display: grid; place-items: center; font-size: .76rem; font-weight: 800; }
+  .dot.alert { background: var(--brick); color: #fff; }
+  .dot.must { background: var(--mustard); color: var(--ink); }
+  .dot.nice { background: var(--teal-soft); color: var(--ink); }
+  .dot.done { background: var(--teal); color: #fff; }
+
+  main { padding: 26px clamp(18px, 4vw, 44px) 70px; max-width: 66rem; }
+  .panel { display: none; gap: 20px; }
+  .panel.active { display: grid; }
+  .answer { border-left: 6px solid var(--mustard); background: var(--card); border-radius: 0 12px 12px 0; padding: 14px 18px; }
+  .answer.warn { border-left-color: var(--brick); background: var(--red-soft); }
+  .answer.good { border-left-color: var(--teal); background: var(--teal-soft); }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
+
+  .box { background: var(--card); border: 2px solid var(--ink); border-radius: 14px; padding: 16px 18px; box-shadow: 4px 4px 0 rgb(27 26 24 / .14); display: grid; gap: 10px; align-content: start; }
+  .box.warn { background: var(--red-soft); }
+  .box.teal { background: var(--teal-soft); }
+  .box.green { background: var(--green-soft); }
+  .box.mustard { background: var(--mustard-soft); }
+  .box ul { margin: 4px 0 0; padding-left: 1.2rem; }
+  .box li + li { margin-top: 6px; }
+
+  .stat-num { font-size: 2rem; font-weight: 800; line-height: 1; }
+  .stat-label { font-size: .88rem; color: var(--soft); }
+
+  .badge { display: inline-block; font-size: .74rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; padding: 3px 8px; border-radius: 6px; border: 1.5px solid var(--ink); }
+  .badge.must { background: var(--brick); color: #fff; }
+  .badge.found { background: var(--ink); color: #fff; }
+  .badge.nice { background: var(--teal-soft); color: var(--ink); }
+  .badge.built { background: var(--green-soft); color: var(--ink); }
+  .badge.partial { background: var(--mustard-soft); color: var(--ink); }
+  .badge.missing { background: var(--red-soft); color: var(--brick-deep); }
+
+  .gap-card { background: var(--card); border: 2px solid var(--ink); border-radius: 14px; padding: 18px 20px; box-shadow: 4px 4px 0 rgb(27 26 24 / .14); display: grid; gap: 12px; }
+  .gap-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1.5px solid var(--line); padding-bottom: 10px; }
+  .zk-box { background: var(--teal-soft); border: 1.5px solid var(--teal); border-radius: 10px; padding: 11px 14px; font-size: .96rem; }
+  .zk-box strong { color: var(--teal); }
+  .today-box { background: #f4f0e8; border-radius: 10px; padding: 10px 14px; font-size: .95rem; }
+
+  table { border-collapse: collapse; width: 100%; background: var(--card); border: 2px solid var(--ink); border-radius: 10px; overflow: hidden; font-size: .95rem; }
+  th, td { text-align: left; padding: 10px 12px; border: 1.5px solid var(--line); vertical-align: top; }
+  th { background: var(--mustard-soft); font-weight: 800; }
+  .cell-red { background: var(--red-soft); color: var(--brick-deep); font-weight: 700; }
+  .cell-green { background: var(--green-soft); color: #16522a; font-weight: 700; }
+  .cell-amber { background: var(--mustard-soft); font-weight: 700; }
+
+  .phase { border-left: 5px solid var(--ink); padding-left: 16px; display: grid; gap: 8px; }
+  .phase.p0 { border-left-color: var(--brick); }
+  .phase.p1 { border-left-color: var(--mustard); }
+  .phase.p2 { border-left-color: var(--teal); }
+  .phase.p3 { border-left-color: var(--slate); }
+
+  fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 10px; }
+  legend { font-weight: 800; padding: 0; margin-bottom: 8px; font-size: 1.05rem; }
+  .choice { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; align-items: start; background: var(--card); border: 2px solid var(--ink); border-radius: 12px; padding: 12px 14px; text-align: left; color: var(--ink); width: 100%; }
+  .choice:hover { background: var(--mustard-soft); }
+  .choice[aria-pressed="true"] { background: var(--green-soft); box-shadow: inset 0 0 0 2px var(--teal); }
+  .choice .mark { width: 20px; height: 20px; border: 2px solid var(--ink); border-radius: 50%; margin-top: 3px; background: var(--card); }
+  .choice[aria-pressed="true"] .mark { background: var(--teal); box-shadow: inset 0 0 0 3px var(--card); }
+  .choice strong { display: block; }
+  .choice span.why { color: var(--soft); font-size: .93rem; }
+  .pick { font-size: .72rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; background: var(--mustard); border: 1.5px solid var(--ink); border-radius: 6px; padding: 1px 6px; margin-left: 8px; }
+
+  textarea { width: 100%; min-height: 80px; font: inherit; padding: 10px 12px; border: 2px solid var(--ink); border-radius: 10px; background: #fff; resize: vertical; }
+  label.note { font-weight: 700; display: grid; gap: 6px; }
+  .btn { background: var(--brick); color: #fff; border: 2px solid var(--ink); border-radius: 12px; padding: 10px 18px; font-weight: 700; box-shadow: 4px 4px 0 rgb(27 26 24 / .25); }
+  .btn:hover { background: var(--brick-deep); }
+  .btn.plain { background: var(--card); color: var(--ink); }
+  .btn.plain:hover { background: var(--mustard-soft); }
+  .step { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  pre { white-space: pre-wrap; background: #fff; border: 2px solid var(--ink); border-radius: 12px; padding: 14px 16px; font: .9rem/1.5 ui-monospace, Menlo, monospace; max-height: 360px; overflow: auto; margin: 0; }
+  .ok { color: var(--teal); font-weight: 800; }
+
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    nav.rail { position: static; max-height: none; border-right: 0; border-bottom: 2px solid var(--ink); }
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div>
+    <div class="label">GrassrootsCheck • Brutal Gap Audit &amp; Roadmap (No Code Written Yet)</div>
+    <h1>Replacing Action Network &amp; Mobilize Without Touching Anyone's Data</h1>
+    <p>Audited directly against <code>/Volumes/AI Projects/GrassrootsCheck</code> (Rust crates, SQLite schema, crypto-vault, iOS &amp; Android apps).</p>
+  </div>
+  <div class="rule-pill">#1 Rule: Zero Data Pooling • Zero Server Keys on Managed Pods</div>
+</header>
+
+<div class="layout">
+  <nav class="rail" aria-label="Audit sections">
+    <h3>Start Here</h3>
+    <button type="button" data-tab="overview" aria-current="true"><span class="dot">1</span><span>Brutal Reality Check<br><small style="color:var(--soft)">What's built vs. what's missing</small></span></button>
+    <button type="button" data-tab="zk"><span class="dot alert">!</span><span>Zero-Knowledge Crypto Audit<br><small style="color:var(--soft)">Server currently holds the key</small></span></button>
+
+    <h3>Feature Gap Audit</h3>
+    <button type="button" data-tab="must"><span class="dot must">★</span><span>Must-Haves (#1–#5)<br><small style="color:var(--soft)">Required to leave AN / Mobilize</small></span></button>
+    <button type="button" data-tab="later"><span class="dot nice">+</span><span>Nice Soon &amp; Later (#6–#9)<br><small style="color:var(--soft)">Coalitions, ladders, Android, CSV</small></span></button>
+
+    <h3>Plan &amp; Sign-Off</h3>
+    <button type="button" data-tab="roadmap"><span class="dot">→</span><span>Phased Build Roadmap<br><small style="color:var(--soft)">Order of attack &amp; effort</small></span></button>
+    <button type="button" data-tab="decide"><span class="dot done">✓</span><span>Your Decisions<br><small style="color:var(--soft)">Pick Phase 1 &amp; copy to chat</small></span></button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: OVERVIEW -->
+    <section id="tab-overview" class="panel active">
+      <h2>1. Brutal Reality Check: Where We Stand Today</h2>
+
+      <div class="answer">
+        <strong>The honest verdict:</strong> You built a rock-solid <strong>field workbench</strong> (Mobius Loops, 4-Ring Trust, Walk Maps, 3-Min Testimony, 501(c)(3) guardrails, NWS/OEM alerts, bilingual iOS Ring 3 app). Organizers will love those tools — <em>but they cannot cancel Action Network or Mobilize yet</em>, because we are missing the weekly list-to-turnout engine (petitions, shift RSVPs + reminders, and BYO-sender broadcasts) AND our Managed Pod encryption isn't truly zero-knowledge yet.
+      </div>
+
+      <div class="grid-3">
+        <div class="box green">
+          <div class="stat-num">9 / 9</div>
+          <div class="stat-label"><strong>Field &amp; Safety Core Built</strong><br>Loops, 4-Ring Trust, QR Check-in, Walk Maps, Testimony, Pods, Huddle, 501(c)(3), iOS EN/ES.</div>
+        </div>
+        <div class="box warn">
+          <div class="stat-num">1 Big Hole</div>
+          <div class="stat-label"><strong>Managed Pod Crypto</strong><br><code>data/master.key</code> lives on the server right next to SQLite. Self-hosted = safe. Managed = we can read it.</div>
+        </div>
+        <div class="box mustard">
+          <div class="stat-num">5 Gaps</div>
+          <div class="stat-label"><strong>Must-Haves to Switch</strong><br>Petitions/Letters, Event Shifts + Reminders, BYO Broadcasts, True ZK + Real Export, Turf/Phonebank.</div>
+        </div>
+      </div>
+
+      <div class="box">
+        <h3>What's Already Built &amp; Verified in Code</h3>
+        <ul>
+          <li><strong>Mobius Loops (<code>core-domain</code> + <code>pod-server</code>):</strong> Two-speed rhythm (Steady, Railroad 24h, Enforcement Watch), mandatory Twist Gate before closing, auto-spawns 90-day Enforcement Watch on Official Vote, 5-stage evidence tracker.</li>
+          <li><strong>4-Ring Trust &amp; Privacy Modes:</strong> Server-enforced <code>MinRing&lt;2|3|4&gt;</code> cookies, 10-min single-use HMAC invites, strict Ring 1 redaction, Youth Mode &amp; 100% Anonymous Mode (refuses phone/email, assigns nature codenames like <code>Oak-482</code>, scrubs all tables + SQLite <code>VACUUM</code>).</li>
+          <li><strong>Field Tools:</strong> QR Check-In with Scantron stances (<code>WithUs / OnTheFence / HardNo</code>), Walk Maps (up to 200 stops, route optimizer, staging areas), 3-Min Testimony timer + offline Rust AI coach, printable bilingual flyers &amp; walk sheets (<code>pdf-kit</code>).</li>
+          <li><strong>Org Command &amp; Safety:</strong> Pods, encrypted Leaders Huddle, News Radar (cached NPR RSS + local watch), validated HTTPS public safety feeds, 501(c)(3) nonpartisan blocker, native iOS app (bilingual EN/ES, FaceID Vault, hold-to-reveal, screenshot alert, offline queue).</li>
+        </ul>
+      </div>
+
+      <div class="box warn">
+        <h3>Two Silent Gaps We Caught Reading the Code</h3>
+        <ul>
+          <li><strong>1-Click Export isn't wired yet:</strong> <code>POST /api/export/request</code> counts 2 Steward approvals and returns <code>{"unlocked": true}</code>, but there is no actual download endpoint that builds a JSON/CSV/SQLite export file yet.</li>
+          <li><strong>Android app is still a shell:</strong> <code>apps/android/.../MainActivity.kt</code> is 108 lines with 5 placeholder tabs + <code>FLAG_SECURE</code>. Half of everyday volunteers carry Android phones — it needs to catch up to iOS.</li>
+        </ul>
+      </div>
+
+      <div class="step">
+        <button class="btn" onclick="goTab('zk')">Next: Zero-Knowledge Crypto Audit →</button>
+      </div>
+    </section>
+
+    <!-- TAB 2: ZERO-KNOWLEDGE ENCRYPTION AUDIT -->
+    <section id="tab-zk" class="panel">
+      <h2>2. Zero-Knowledge Encryption Audit (Brutal Truth)</h2>
+
+      <div class="answer warn">
+        <strong>Bottom line:</strong> Today, GrassrootsCheck has <strong>great encryption-at-rest for self-hosters</strong> (XChaCha20-Poly1305 with per-row AAD + unbiased 2-of-3 GF(256) Shamir shares). <strong>It is NOT yet zero-knowledge for Managed Pods.</strong> If we host a pod today, our server holds the live key and can decrypt everything — and most tables aren't encrypted at all.
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Layer / Data</th>
+            <th>Today in Code (Verified)</th>
+            <th>Risk on Managed Pod</th>
+            <th>True Zero-Knowledge Target</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Master Key Custody</strong><br><code>crypto-vault/src/lib.rs</code><br><code>pod-server/src/db.rs</code></td>
+            <td class="cell-red">Server generates &amp; holds <code>data/master.key</code> on disk and in <code>PodDb.master_key</code> RAM.</td>
+            <td>Host (us) or a subpoena on our server can decrypt the whole DB.</td>
+            <td class="cell-green"><strong>Steward-Held Only:</strong> Org keypair (<code>org_pk</code> / <code>org_sk</code>) generated on Steward #1's device. Server NEVER gets <code>org_sk</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>2-of-3 Split-Key</strong><br><code>db.rs:issue_my_share</code></td>
+            <td class="cell-amber">Server creates Shamir shares from its own <code>master_key</code> and stores slopes in <code>key_ceremony.slopes_enc</code>.</td>
+            <td>Protects against lost disk, NOT against host access.</td>
+            <td class="cell-green"><strong>Client-Side Ceremony:</strong> Split happens on Steward device; 2-of-3 shares recover <code>org_sk</code> offline; server only stores public key + wrapped member envelopes.</td>
+          </tr>
+          <tr>
+            <td><strong>Encrypted Columns (3)</strong><br><code>people.contact_enc</code><br><code>ring3_briefs.body_enc</code><br><code>leader_huddle.body_enc</code></td>
+            <td class="cell-amber">Encrypted with XChaCha20-Poly1305 + AAD, but encrypted/decrypted <em>by the server</em>.</td>
+            <td>Server sees plaintext on every write and read.</td>
+            <td class="cell-green"><strong>End-to-End Sealed Boxes:</strong> Ring 1 forms encrypt PII in browser to <code>org_pk</code>. Ring 3/4 devices decrypt locally using their wrapped <code>org_sk</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>Plaintext Tables (12+)</strong><br><code>people.handle_or_name</code>, <code>walk_stops</code> (addresses!), <code>staging_areas</code>, <code>org_pods</code>, <code>rsvps</code>, <code>activity_notes</code></td>
+            <td class="cell-red">Stored in plain SQLite text. Anyone with DB file sees member names, home/door addresses, staging locations, pod rosters.</td>
+            <td>Huge leak even without the key!</td>
+            <td class="cell-green"><strong>Encrypted Envelopes:</strong> Move names, addresses, walk notes, pod rosters, and huddle into client-encrypted blobs. Keep only public campaign metadata &amp; anonymous counters in plaintext.</td>
+          </tr>
+          <tr>
+            <td><strong>1-Click Export</strong><br><code>main.rs:request_export</code></td>
+            <td class="cell-red">Tracks 2 Steward approvals, returns JSON flag, <strong>no file download exists</strong>.</td>
+            <td>Promise not fulfilled yet.</td>
+            <td class="cell-green"><strong>2-Steward Signed Export:</strong> Streams full encrypted pod archive (or Steward-decrypted CSV/JSON bundle) in 1 click.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="box teal">
+        <h3>How True Zero-Knowledge Managed Pods Work (Plain English)</h3>
+        <ul>
+          <li><strong>Step 1 — Setup on Steward's phone/laptop:</strong> Steward #1 creates the pod. Their device creates a lock-and-key pair (<code>org_pk</code> = open padlock, <code>org_sk</code> = master key). Their device splits <code>org_sk</code> into 3 Shamir shares (any 2 rebuild it) and gives them to Stewards #1, #2, #3. <strong>Our server only gets the open padlock (<code>org_pk</code>).</strong></li>
+          <li><strong>Step 2 — Public sign-ups (QR check-ins, petitions, RSVPs):</strong> When a neighbor signs a petition in their browser, JavaScript locks their name/email/phone inside the org's open padlock <em>before it leaves their phone</em>. Our server just stores the locked box and adds +1 to the public count.</li>
+          <li><strong>Step 3 — Ring 3/4 Organizers reading data:</strong> When a Steward vouches a Ring 3 organizer, the Steward's device wraps a copy of <code>org_sk</code> for that organizer's device (locked behind FaceID / WebCrypto). The organizer's app downloads the locked boxes and opens them locally.</li>
+          <li><strong>Result:</strong> Even if someone walks into our server room with a warrant and takes the hard drive, all they get is locked boxes we literally cannot open.</li>
+        </ul>
+      </div>
+
+      <div class="step">
+        <button class="btn plain" onclick="goTab('overview')">← Back</button>
+        <button class="btn" onclick="goTab('must')">Next: Must-Have Features (#1–#5) →</button>
+      </div>
+    </section>
+
+    <!-- TAB 3: MUST-HAVES -->
+    <section id="tab-must" class="panel">
+      <h2>3. Must-Have Features to Replace Action Network &amp; Mobilize</h2>
+      <p>These are the 5 things everyday organizers rely on <strong>every single week</strong>. Without them, groups treat GrassrootsCheck as a side tool instead of their main home.</p>
+
+      <!-- MUST 1 -->
+      <div class="gap-card">
+        <div class="gap-head">
+          <h3>#1 — Petitions &amp; "Send a Letter / Public Comment to the Board"</h3>
+          <div><span class="badge missing">0% Built</span> <span class="badge must">Must-Have</span></div>
+        </div>
+        <div class="today-box"><strong>Why they use Action Network:</strong> It's the #1 way local groups grow their list and flood a Town Board or School Board before a vote. Right now we only have a bare QR check-in form.</div>
+        <div class="zk-box">
+          <strong>How it works under Zero-Data / Zero-Knowledge:</strong>
+          <ul>
+            <li>Public petition page on the org's pod with live goal bar (e.g., "142 / 250 signatures").</li>
+            <li>Browser encrypts signer's name, ZIP, and optional contact to <code>org_pk</code> before submitting — server only stores ciphertext + increments counter.</li>
+            <li><strong>Youth / Anonymous Mode:</strong> Refuses email/phone; accepts verified neighborhood/ZIP + anonymous comment.</li>
+            <li><strong>Write-to-Board tool:</strong> Pulls decision-maker email/portal straight from the Local Pack <code>targets</code>, coaches the person to write in their own voice (so officials don't trash copy-paste spam), and sends from the signer's own email app OR the org's BYO-SMTP relay.</li>
+            <li><strong>1-Click Clerk Packet:</strong> Steward decrypts locally and prints a clean PDF signature packet (<code>pdf-kit</code>) to hand directly to the Town Clerk.</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- MUST 2 -->
+      <div class="gap-card">
+        <div class="gap-head">
+          <h3>#2 — Event RSVPs + Volunteer Shift Scheduling + Reminders</h3>
+          <div><span class="badge partial">15% Built</span> <span class="badge must">Must-Have</span></div>
+        </div>
+        <div class="today-box"><strong>Why they use Mobilize:</strong> Mobilize lets volunteers pick a specific shift ("Sat 10am Canvass — 3 spots left"), sends 24h &amp; 2h reminders that double turnout, and tracks who actually showed up. Today we only have a flat <code>rsvps</code> table with no events, dates, shifts, or reminders.</div>
+        <div class="zk-box">
+          <strong>How it works under Zero-Data / Zero-Knowledge:</strong>
+          <ul>
+            <li>Events with multiple Shifts (date, time window, max capacity, general neighborhood public / exact address shown only after RSVP or Ring 2).</li>
+            <li><strong>Show-up tracking:</strong> Quick QR or tap check-off at the door (RSVP vs. Attended) so you know your real turnout rate.</li>
+            <li><strong>Zero-Knowledge Reminders (3 safe tiers):</strong>
+              (1) <em>Default (Zero PII):</em> Instant <code>.ics</code> calendar file with 24h &amp; 2h alarms baked in + on-device local push in the iOS/Android app — works even in 100% Anonymous Mode!
+              (2) <em>BYO Email/SMS:</em> Self-hosted pod sends via org's own SMTP/Twilio, OR on a Managed Pod a Steward clicks "Send 24h Reminders" and their unlocked device dispatches directly through the org's own sender key.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- MUST 3 -->
+      <div class="gap-card">
+        <div class="gap-head">
+          <h3>#3 — Broadcast Updates (Email / SMS / Push) via Org-Owned Sender</h3>
+          <div><span class="badge missing">0% Built</span> <span class="badge must">Must-Have</span></div>
+        </div>
+        <div class="today-box"><strong>Why they pay Action Network / NationBuilder:</strong> When a board sneaks a vote onto Thursday's agenda, you need to alert your whole list (or just District 2) in 2 minutes. Today we have zero outbound email, SMS, or push.</div>
+        <div class="zk-box">
+          <strong>How it works under Zero-Data / Zero-Knowledge:</strong>
+          <ul>
+            <li><strong>BYO-Pipe (Org's Own Sender):</strong> Org connects their own Postmark, Resend, Mailgun, SMTP, or Twilio/Telnyx key (encrypted inside the Steward vault).</li>
+            <li><strong>Zero-Knowledge Dispatch:</strong> Steward filters their list locally on their device ("District 2 + With Us"), writes the message, and sends directly through their own provider (or a stateless no-log relay). <strong>We never see, keep, or pool a single email or phone number.</strong></li>
+            <li><strong>Zero-PII Encrypted Push:</strong> For Anonymous / Youth pods, Ring 2/3 app users get a silent push ping -> app fetches the encrypted broadcast blob -> decrypts on device. Zero phone numbers or emails required.</li>
+            <li><strong>501(c)(3) Guardrail Built-In:</strong> Every broadcast is automatically checked by <code>validate_c3_text_nonpartisan</code> before it can send.</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- MUST 4 -->
+      <div class="gap-card">
+        <div class="gap-head">
+          <h3>#4 — True Zero-Knowledge Managed Pod + Real 1-Click Export</h3>
+          <div><span class="badge partial">At-Rest Only</span> <span class="badge found">Foundational Gate</span></div>
+        </div>
+        <div class="today-box"><strong>Why this is non-negotiable:</strong> Our #1 promise is "we literally cannot read your data even if we host your pod." Right now <code>master.key</code> sits on the server, 12+ tables are plaintext, and export doesn't download a file.</div>
+        <div class="zk-box">
+          <strong>How we close it cleanly:</strong>
+          <ul>
+            <li>Keep current fast mode for single-laptop self-hosters (optional) and add <strong>Zero-Knowledge Mode</strong> (mandatory default for all Managed Pods).</li>
+            <li>Move key generation, 2-of-3 Shamir splitting, and envelope encryption to client-side (WebCrypto + Rust <code>mobile-ffi</code>).</li>
+            <li>Encrypt names, addresses, walk stops, staging areas, and pod rosters — server only sees ciphertext blobs + public counts.</li>
+            <li>Finish <strong>1-Click Export</strong>: after 2 distinct Ring 4 Stewards approve, stream a complete portable <code>.zip</code> (CSV + JSON + encrypted backup) so an org can walk away in 10 seconds.</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- MUST 5 -->
+      <div class="gap-card">
+        <div class="gap-head">
+          <h3>#5 — Peer-to-Peer Outreach: Phonebank, Canvass Scripts &amp; Turf Cutting</h3>
+          <div><span class="badge partial">35% Built</span> <span class="badge must">Must-Have for Field</span></div>
+        </div>
+        <div class="today-box"><strong>Why field orgs stay on NGP VAN / MiniVAN / ThruText:</strong> Walk maps are half the battle. Organizers need to slice a neighborhood into 6 volunteer packets (turfs), give volunteers a simple branching script + "Not Home / Moved / Refused" buttons, and run a 1-at-a-time phonebank without handing out the whole list.</div>
+        <div class="zk-box">
+          <strong>How it works under Zero-Data / Zero-Knowledge:</strong>
+          <ul>
+            <li><strong>Turf Cutting:</strong> Steward splits a walk route into N packets on their device -> each packet is encrypted for ONE volunteer's temporary shift key (auto-expires when the shift ends). Lose a phone? Only 25 doors exposed, never the whole org list.</li>
+            <li><strong>Branching Scripts + Dispositions:</strong> Attach a 3-question script to any walk or phonebank ("With Us / On the Fence / Hard No / Not Home / Wrong # / Call Back").</li>
+            <li><strong>Zero-Dump Phonebank:</strong> Hands volunteers 1 call card at a time, logs outcome, and wipes the card from device memory when the shift closes.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="step">
+        <button class="btn plain" onclick="goTab('zk')">← Back</button>
+        <button class="btn" onclick="goTab('later')">Next: Nice Soon &amp; Later (#6–#9) →</button>
+      </div>
+    </section>
+
+    <!-- TAB 4: NICE SOON & LATER -->
+    <section id="tab-later" class="panel">
+      <h2>4. Nice Soon &amp; Later (Big Differentiators + Switching Friction)</h2>
+      <p>These don't block an org's very first week, but they make switching painless and give us superpowers Action Network &amp; Mobilize will never build.</p>
+
+      <div class="gap-card">
+        <div class="gap-head">
+          <h3>#6 — Coalition Collaboration Without Merging Lists</h3>
+          <div><span class="badge missing">5% Built</span> <span class="badge nice">Killer Differentiator</span></div>
+        </div>
+        <div class="today-box"><strong>The real-world pain:</strong> Small groups hate co-hosting on Action Network or Mobilize because bigger orgs absorb their attendees. Right now we only have an unused <code>shared_coalition_id</code> column.</div>
+        <div class="zk-box">
+          <strong>Zero-Knowledge Coalition Protocol:</strong>
+          <ul>
+            <li>Two pods link a joint event via a signed <code>coalition_event_id</code> on <code>mobius-relay</code>.</li>
+            <li>Joint RSVP/petition page asks: <em>"Which local group invited you?"</em> — only that group's public key encrypts the person's info.</li>
+            <li>Pods exchange <strong>only signed aggregate numbers</strong> ("Org A: 24 RSVPs, 6 speakers; Org B: 19 RSVPs -> 43 total in the room"). <strong>Zero names or contacts ever cross between orgs.</strong></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="gap-card">
+        <div class="gap-head">
+          <h3>#7 — Automated Follow-Up Ladders (Person-Level Journeys)</h3>
+          <div><span class="badge missing">0% Built</span> <span class="badge nice">Nice Later</span></div>
+        </div>
+        <div class="today-box"><strong>The gap:</strong> Mobius Loops track <em>campaign</em> follow-up (what the org does next). Ladders track <em>person</em> follow-up ("Signed petition -> invite to hearing -> attended -> ask to bring 3 friends -> promote to Ring 2").</div>
+        <div class="zk-box">
+          <strong>Human-First, Zero-Spam Ladders:</strong>
+          <ul>
+            <li>Simple rules like <code>Attended Event → Create 48h Buddy Follow-Up Task</code> (assigns a Ring 2/3 human to reach out with a "bring 3 friends" link).</li>
+            <li>Optional automated BYO-email/SMS follow-up step for self-hosted pods or Steward-approved batch send.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="gap-card">
+        <div class="gap-head">
+          <h3>#8 — 1-Click Encrypted CSV Importer (Escape Hatch from AN / NB / Mobilize)</h3>
+          <div><span class="badge missing">0% Built</span> <span class="badge nice">Quick Win (1–2 Days)</span></div>
+        </div>
+        <div class="today-box"><strong>Why it matters:</strong> Nobody switches if they have to re-type 500 supporters. Action Network, NationBuilder, and Mobilize all export CSVs.</div>
+        <div class="zk-box">
+          <strong>Zero-Knowledge Import:</strong> Steward drops their exported CSV into the browser -> JavaScript maps columns, encrypts every single row locally with <code>org_pk</code>, and uploads only ciphertext to their pod. Our server never sees the raw CSV.
+        </div>
+      </div>
+
+      <div class="gap-card">
+        <div class="gap-head">
+          <h3>#9 — Native Android App Parity (Finish the Shell)</h3>
+          <div><span class="badge partial">Shell Only (108 lines)</span> <span class="badge nice">Must Before Wide Launch</span></div>
+        </div>
+        <div class="today-box"><strong>The reality:</strong> iOS is rich and bilingual; Android is currently a 5-tab placeholder. In real grassroots organizing, 40–60% of volunteers use Android.</div>
+        <div class="zk-box">
+          <strong>Clean path:</strong> Wire Android Compose screens to the existing <code>crates/mobile-ffi</code> Rust library via JNI (same XChaCha20-Poly1305 crypto, QR check-in, Walk Maps, Testimony timer, Ring 3 Vault with <code>FLAG_SECURE</code>).
+        </div>
+      </div>
+
+      <div class="box">
+        <h3>What We Should Intentionally NOT Build</h3>
+        <ul>
+          <li><strong>Built-in payment processing / fundraising:</strong> Keep <code>donate_url</code> pointing to the org's own Stripe / Givebutter / Open Collective / ActBlue. Saves us from PCI compliance, FEC reporting headaches, and keeps financial PII completely off our pods.</li>
+          <li><strong>Central "Discover Events Near Me" directory:</strong> That's literally Mobilize's data-harvesting trap. Discovery happens via local QR flyers, partner links, and zero-PII coalition pages — never a central surveillance directory.</li>
+        </ul>
+      </div>
+
+      <div class="step">
+        <button class="btn plain" onclick="goTab('must')">← Back</button>
+        <button class="btn" onclick="goTab('roadmap')">Next: Phased Build Roadmap →</button>
+      </div>
+    </section>
+
+    <!-- TAB 5: ROADMAP -->
+    <section id="tab-roadmap" class="panel">
+      <h2>5. Recommended Phased Build Roadmap</h2>
+      <p>Built in the exact order that protects our Zero-Knowledge promise first, then unlocks real orgs to cancel Action Network and Mobilize.</p>
+
+      <div class="box">
+        <div class="phase p0">
+          <div><span class="badge found">Phase 0 — Trust Foundation (Do First)</span></div>
+          <h3>True Zero-Knowledge Managed Pod + Real 1-Click Export + CSV Import</h3>
+          <p><strong>Why first:</strong> Everything we build next (petitions, RSVPs, broadcasts) needs to store data in client-encrypted envelopes from Day 1 so we never have to rewrite it twice.</p>
+          <ul>
+            <li>Add X25519 sealed-box + Steward-held <code>org_sk</code> envelope encryption to <code>crypto-vault</code>, <code>mobile-ffi</code>, and web client.</li>
+            <li>Move 2-of-3 Shamir key ceremony to Steward device (server never sees <code>org_sk</code> on managed pods).</li>
+            <li>Finish real 1-Click Export (2-Steward approval -> downloadable JSON/CSV bundle) + client-side encrypted CSV importer.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="box">
+        <div class="phase p1">
+          <div><span class="badge must">Phase 1 — Replace Action Network &amp; Mobilize Core</span></div>
+          <h3>Petitions + Write-to-Board + Event Shifts + Zero-PII Reminders</h3>
+          <p><strong>Why second:</strong> This is what gets real groups using GrassrootsCheck every single week instead of paying $15–$125/mo.</p>
+          <ul>
+            <li>Public Petition pages with sealed-box signing, live counter, Youth/Anon mode, and printable PDF Clerk Packet.</li>
+            <li>"Send a Letter / Public Comment" tool wired to Local Pack <code>targets</code> + own-voice coach.</li>
+            <li>Multi-shift Event RSVPs (capacity limits, door check-in, <code>.ics</code> calendar reminders + local app push).</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="box">
+        <div class="phase p2">
+          <div><span class="badge must">Phase 2 — Reach &amp; Field Power</span></div>
+          <h3>BYO-Sender Broadcasts (Email/SMS/Push) + Turf Cutting &amp; Phonebank</h3>
+          <p><strong>Why third:</strong> Gives orgs a megaphone they own and lets field teams ditch NGP VAN / MiniVAN.</p>
+          <ul>
+            <li>BYO Postmark/Resend/SMTP &amp; Twilio/Telnyx connector (Steward-side decryption + dispatch, 501(c)(3) pre-check) + Zero-PII encrypted app push.</li>
+            <li>Turf cutting (split routes into encrypted per-volunteer shift packets) + branching canvass/phonebank scripts + 1-at-a-time call queue.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="box">
+        <div class="phase p3">
+          <div><span class="badge nice">Phase 3 — Scale &amp; Network Effects Without Data Pooling</span></div>
+          <h3>Zero-Knowledge Coalitions + Follow-Up Ladders + Android Parity</h3>
+          <ul>
+            <li>Joint Coalition Events over <code>mobius-relay</code> (aggregate counts only, zero list sharing).</li>
+            <li>Human-first Follow-Up Ladders (event attended -> 48h buddy follow-up queue / optional BYO step).</li>
+            <li>Complete native Android app wired to <code>mobile-ffi</code> so Android volunteers have full parity with iOS.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="step">
+        <button class="btn plain" onclick="goTab('later')">← Back</button>
+        <button class="btn" onclick="goTab('decide')">Next: Pick Your Next Move →</button>
+      </div>
+    </section>
+
+    <!-- TAB 6: DECISIONS -->
+    <section id="tab-decide" class="panel">
+      <h2>6. Your Call — What Should We Build First?</h2>
+      <p>Click your choices below, add any notes, and hit <strong>Copy Summary for Chat</strong> to tell me what to start building.</p>
+
+      <div class="box">
+        <fieldset data-group="start">
+          <legend>1. Which phase should we kick off first?</legend>
+          <button type="button" class="choice" aria-pressed="true" data-val="Phase 0 first: True Zero-Knowledge Managed Pod encryption + Real 1-Click Export + Encrypted CSV Importer">
+            <span class="mark"></span>
+            <div><strong>Phase 0 First: True Zero-Knowledge Crypto + Real 1-Click Export + CSV Import <span class="pick">Recommended</span></strong>
+            <span class="why">Locks down the #1 zero-knowledge promise so Petitions, RSVPs, and Broadcasts are built on encrypted envelopes from day one.</span></div>
+          </button>
+          <button type="button" class="choice" aria-pressed="false" data-val="Phase 1 first: Petitions, Write-to-Board, and Event Shifts + .ics Reminders (using current encryption, upgrade to ZK right after)">
+            <span class="mark"></span>
+            <div><strong>Phase 1 First: Petitions, Write-to-Board &amp; Event Shifts</strong>
+            <span class="why">Fastest visible organizer features for demos/pilots, then retrofit Zero-Knowledge envelopes right after.</span></div>
+          </button>
+          <button type="button" class="choice" aria-pressed="false" data-val="Hybrid: Wire Real 1-Click Export + Petitions/Write-to-Board with client-side sealed-box encryption right away">
+            <span class="mark"></span>
+            <div><strong>Hybrid: Petitions + Real Export, Built With Sealed-Box ZK From Start</strong>
+            <span class="why">Proves the zero-knowledge pattern on Petitions first before migrating older tables.</span></div>
+          </button>
+        </fieldset>
+      </div>
+
+      <div class="box">
+        <fieldset data-group="broadcast">
+          <legend>2. For Phase 2 Broadcasts (Email / SMS), which BYO pipe should we support first?</legend>
+          <button type="button" class="choice" aria-pressed="true" data-val="Standard SMTP + Resend/Postmark API for Email, plus Zero-PII encrypted app Push first (SMS/Twilio second)">
+            <span class="mark"></span>
+            <div><strong>Email (BYO SMTP / Resend / Postmark) + Zero-PII Push First <span class="pick">Recommended</span></strong>
+            <span class="why">Zero 10DLC carrier red tape; every org can plug in email in 2 minutes, and Anonymous/Youth pods get Push immediately.</span></div>
+          </button>
+          <button type="button" class="choice" aria-pressed="false" data-val="Email + SMS (BYO Twilio/Telnyx) together from the start">
+            <span class="mark"></span>
+            <div><strong>Email + SMS (BYO Twilio/Telnyx) Together</strong>
+            <span class="why">More setup for orgs (10DLC), but gives full text-blast parity with Action Network immediately.</span></div>
+          </button>
+        </fieldset>
+      </div>
+
+      <div class="box">
+        <fieldset data-group="android">
+          <legend>3. Where does native Android parity sit on your priority list?</legend>
+          <button type="button" class="choice" aria-pressed="true" data-val="Keep Android in Phase 3 (after Web/Rust + iOS have Petitions, Events, and ZK)">
+            <span class="mark"></span>
+            <div><strong>Phase 3 (After Rust Server + Web + iOS Lock Down Core) <span class="pick">Recommended</span></strong>
+            <span class="why">Web PWA already works on Android phones for Ring 1/2; finish native Android Ring 3 once the new APIs settle.</span></div>
+          </button>
+          <button type="button" class="choice" aria-pressed="false" data-val="Pull Android parity up to Phase 1/2 so iOS and Android ship together">
+            <span class="mark"></span>
+            <div><strong>Pull Android Up Earlier</strong>
+            <span class="why">More work upfront, but ensures Ring 3 Android volunteers aren't waiting.</span></div>
+          </button>
+        </fieldset>
+      </div>
+
+      <div class="box">
+        <label class="note">Any tweaks, must-haves, or red lines to add?
+          <textarea id="notes" placeholder="e.g. 'Make sure petitions work 100% offline at a farmer's market table', or 'Keep Action Network compare page updated as we ship'..."></textarea>
+        </label>
+        <div class="step">
+          <button type="button" class="btn" id="copyBtn">Copy Summary for Chat</button>
+          <span id="copyStatus" class="ok" role="status"></span>
+        </div>
+        <pre id="summaryBox"></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+  const tabs = document.querySelectorAll('nav.rail button[data-tab]');
+  const panels = document.querySelectorAll('main section.panel');
+
+  function goTab(id) {
+    tabs.forEach(b => b.setAttribute('aria-current', b.dataset.tab === id ? 'true' : 'false'));
+    panels.forEach(p => p.classList.toggle('active', p.id === 'tab-' + id));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  tabs.forEach(b => b.addEventListener('click', () => goTab(b.dataset.tab)));
+
+  document.querySelectorAll('fieldset[data-group]').forEach(fs => {
+    const btns = fs.querySelectorAll('.choice');
+    btns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        btns.forEach(b => b.setAttribute('aria-pressed', 'false'));
+        btn.setAttribute('aria-pressed', 'true');
+        renderSummary();
+      });
+    });
+  });
+
+  const notesEl = document.getElementById('notes');
+  notesEl.addEventListener('input', renderSummary);
+
+  function renderSummary() {
+    const pick = (g) => {
+      const el = document.querySelector(`fieldset[data-group="${g}"] .choice[aria-pressed="true"]`);
+      return el ? el.dataset.val : '(none)';
+    };
+    const notes = notesEl.value.trim();
+    const lines = [
+      'GRASSROOTSCHECK ROADMAP SIGN-OFF:',
+      '1. Start with: ' + pick('start'),
+      '2. Broadcast pipe: ' + pick('broadcast'),
+      '3. Android timing: ' + pick('android'),
+    ];
+    if (notes) lines.push('4. Extra notes: ' + notes);
+    lines.push('', 'Approved to write a detailed implementation plan for this phase.');
+    document.getElementById('summaryBox').textContent = lines.join('\n');
+  }
+  renderSummary();
+
+  document.getElementById('copyBtn').addEventListener('click', async () => {
+    const text = document.getElementById('summaryBox').textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      document.getElementById('copyStatus').textContent = 'Copied! Paste it back in chat.';
+    } catch {
+      document.getElementById('copyStatus').textContent = 'Select and copy the box below.';
+    }
+  });
+</script>
+</body>
+</html>

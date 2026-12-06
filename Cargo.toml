@@ -6,6 +6,7 @@ members = [
     "crates/pdf-kit",
     "crates/mobius-relay",
     "crates/pod-server",
+    "crates/mobile-ffi",
 ]
 
 [workspace.package]
@@ -15,11 +16,14 @@ license = "MIT"
 authors = ["MWS Consulting Studio"]
 
 [workspace.dependencies]
+aes-gcm = "0.10"
 axum = "0.7"
 base64 = "0.22"
 chacha20poly1305 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
+hkdf = "0.12"
 hmac = "0.12"
+p256 = { version = "0.13", features = ["ecdh"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }

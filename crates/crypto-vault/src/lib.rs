@@ -1,3 +1,10 @@
+pub mod zk;
+pub use zk::{
+    is_valid_zk_envelope_format, zk_generate_keypair, zk_open_envelope, zk_public_key_from_secret,
+    zk_seal_envelope, zk_unwrap_org_secret_for_device, zk_validate_public_key,
+    zk_wrap_org_secret_for_device, ZkKeypair,
+};
+
 use std::collections::HashSet;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::path::Path;

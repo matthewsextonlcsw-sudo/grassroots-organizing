@@ -335,6 +335,7 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
         .route("/health", get(health))
         .route("/api/auth/redeem-invite", post(redeem_invite))
         .route("/api/auth/logout", post(logout))
+        .route("/api/account/delete", post(delete_my_account))
         .route("/api/auth/demo-ring", post(demo_switch_ring))
         .route("/api/state", get(get_state))
         .route("/api/pack/switch", post(switch_pack))
@@ -371,6 +372,12 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
         .route("/api/pulse", post(submit_pulse))
         .route("/api/testimony/log", post(log_testimony))
         .route("/api/export/request", post(request_export))
+        .route("/api/export/download", get(download_export))
+        .route("/api/people/import-batch", post(import_people_batch))
+        .route("/api/zk/setup", post(zk_setup))
+        .route("/api/zk/device-key", post(zk_register_device_key))
+        .route("/api/zk/wrap-for-member", post(zk_wrap_for_member))
+        .route("/api/zk/my-wrap", get(zk_my_wrap))
         .route("/api/backup/split-key", post(issue_my_share))
         .route("/api/backup/my-share", post(issue_my_share))
         .route("/api/backup/recover-verify", post(verify_recovery_backup))
@@ -483,6 +490,22 @@ async fn logout(State(state): State<AppState>, req: Request) -> Result<Response,
     Ok(resp)
 }
 
+async fn delete_my_account(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<2>,
+) -> Result<Response, AppError> {
+    state
+        .db
+        .delete_self_account(&s.person_id)
+        .map_err(AppError::Internal)?;
+    let cookie = build_session_cookie("", true);
+    let mut resp = Json(serde_json::json!({ "ok": true, "deleted": true })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    Ok(resp)
+}
+
 #[derive(Deserialize)]
 struct DemoRingReq {
     ring: u8,
@@ -564,6 +587,8 @@ async fn get_state(
         .list_active_notes()
         .map_err(|e| AppError::Internal(e.to_string()))?;
 
+    let zk_summary = state.db.zk_state_summary().map_err(AppError::Internal)?;
+
     // Unauthenticated / Ring 1 receives minimal PublicPack only — zero people, zero streets, zero free-text notes, zero pods, zero vault.
     if ring < 2 {
         let public_pack = PublicPack {
@@ -602,6 +627,7 @@ async fn get_state(
             .collect();
         return Ok(Json(serde_json::json!({
             "session": { "authenticated": sess.is_some(), "trust_ring": ring, "demo_mode": state.demo_mode },
+            "zk": zk_summary,
             "pack": public_pack,
             "campaigns": campaigns,
             "loops": [],
@@ -628,8 +654,26 @@ async fn get_state(
         .list_people_steward()
         .map_err(AppError::Internal)?;
     let show_contacts = ring >= 3 && !pack.anonymous_mode && !pack.youth_mode;
+    let zk_envelopes = if ring >= 3 {
+        state
+            .db
+            .list_people_zk_envelopes()
+            .map_err(AppError::Internal)?
+    } else {
+        HashMap::new()
+    };
     let people_json: serde_json::Value = if show_contacts {
-        serde_json::to_value(&people_steward).map_err(|e| AppError::Internal(e.to_string()))?
+        let enriched: Vec<serde_json::Value> = people_steward
+            .iter()
+            .map(|p| {
+                let mut v = serde_json::to_value(p).unwrap_or(serde_json::Value::Null);
+                if let (Some(obj), Some(env)) = (v.as_object_mut(), zk_envelopes.get(&p.id)) {
+                    obj.insert("zk_envelope".to_string(), serde_json::Value::String(env.clone()));
+                }
+                v
+            })
+            .collect();
+        serde_json::Value::Array(enriched)
     } else {
         let redacted: Vec<PersonPublicView> = people_steward
             .iter()
@@ -735,13 +779,25 @@ async fn get_state(
         vec![]
     };
 
+    let zk_members = if ring >= 4 {
+        state
+            .db
+            .list_zk_member_statuses()
+            .map_err(AppError::Internal)?
+    } else {
+        vec![]
+    };
+
     Ok(Json(serde_json::json!({
         "session": {
             "authenticated": true,
             "trust_ring": ring,
+            "person_id": sess.as_ref().map(|s| s.person_id.as_str()).unwrap_or(""),
             "handle": sess.as_ref().map(|s| s.handle.as_str()).unwrap_or(""),
             "demo_mode": state.demo_mode
         },
+        "zk": zk_summary,
+        "zk_members": zk_members,
         "pack": pack,
         "campaigns": campaigns,
         "loops": loops,
@@ -908,8 +964,13 @@ async fn remove_pod_member(
 #[derive(Deserialize)]
 struct LeaderHuddleReq {
     #[serde(default)]
+    msg_id: Option<String>,
+    #[serde(default)]
     pod_name: String,
+    #[serde(default)]
     body: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
 }
 
 async fn post_leader_huddle(
@@ -918,11 +979,14 @@ async fn post_leader_huddle(
     Json(req): Json<LeaderHuddleReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let body = req.body.trim();
-    if body.is_empty() {
+    if body.is_empty() && req.zk_envelope.is_none() {
         return Err(AppError::BadRequest("Message body cannot be empty".into()));
     }
     validate_len("body", body, 2000)?;
     validate_len("pod_name", &req.pod_name, 80)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 8192)?;
+    }
     let role = if s.ring == TrustRing::Ring4Steward {
         "Org Leader"
     } else {
@@ -935,8 +999,16 @@ async fn post_leader_huddle(
     };
     let msg = state
         .db
-        .add_leader_message(&s.handle, role, pod, body, &s.person_id)
-        .map_err(AppError::Internal)?;
+        .add_leader_message_with_zk(
+            req.msg_id.as_deref(),
+            &s.handle,
+            role,
+            pod,
+            body,
+            req.zk_envelope.as_deref(),
+            &s.person_id,
+        )
+        .map_err(AppError::BadRequest)?;
     Ok(Json(
         serde_json::to_value(msg).map_err(|e| AppError::Internal(e.to_string()))?,
     ))
@@ -1218,11 +1290,19 @@ async fn news_radar(
 
 #[derive(Deserialize)]
 struct CheckinReq {
+    #[serde(default)]
+    person_id: Option<String>,
+    #[serde(default)]
     handle: String,
+    #[serde(default)]
     contact: String,
+    #[serde(default)]
     district: String,
     stance: Stance,
+    #[serde(default)]
     role_tag: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
 }
 
 async fn checkin(
@@ -1236,15 +1316,20 @@ async fn checkin(
     validate_len("contact", &req.contact, 120)?;
     validate_len("district", &req.district, 64)?;
     validate_len("role_tag", &req.role_tag, 32)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 4096)?;
+    }
 
     let (id, stored_handle) = state
         .db
-        .add_checkin(
+        .add_checkin_with_zk(
+            req.person_id.as_deref(),
             &req.handle,
             &req.contact,
             &req.district,
             req.stance,
             &req.role_tag,
+            req.zk_envelope.as_deref(),
         )
         .map_err(AppError::BadRequest)?;
     Ok(Json(serde_json::json!({
@@ -1638,13 +1723,136 @@ async fn request_export(
     State(state): State<AppState>,
     MinRing(s): MinRing<4>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let (approvals, unlocked) = state
+    let (approvals, unlocked, download_token) = state
         .db
         .request_export_approval(&s.person_id)
         .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({
+        "approvals": approvals,
+        "unlocked": unlocked,
+        "download_token": download_token
+    })))
+}
+
+#[derive(Deserialize)]
+struct ExportDownloadQuery {
+    token: String,
+}
+
+async fn download_export(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Query(q): Query<ExportDownloadQuery>,
+) -> Result<Response, AppError> {
+    let bundle = state
+        .db
+        .consume_export_grant_and_build_bundle(&s.person_id, &q.token)
+        .map_err(AppError::BadRequest)?;
+    let body = serde_json::to_string_pretty(&bundle).map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut resp = (
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body,
+    )
+        .into_response();
+    let filename = format!(
+        "attachment; filename=\"grassroots-pod-export-{}.json\"",
+        Utc::now().format("%Y-%m-%d")
+    );
+    if let Ok(val) = HeaderValue::from_str(&filename) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
+    }
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+struct ImportPeopleBatchReq {
+    rows: Vec<db::ImportPersonRow>,
+}
+
+async fn import_people_batch(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Json(req): Json<ImportPeopleBatchReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    state.check_rate_limit("import_people", &s.person_id, 20)?;
+    let count = state
+        .db
+        .import_people_batch(&s.person_id, &req.rows)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({ "ok": true, "imported": count })))
+}
+
+#[derive(Deserialize)]
+struct ZkSetupReq {
+    org_pk: String,
+    device_pk: String,
+    wrapped_org_sk: String,
+}
+
+async fn zk_setup(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Json(req): Json<ZkSetupReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("org_pk", &req.org_pk, 256)?;
+    validate_len("device_pk", &req.device_pk, 256)?;
+    validate_len("wrapped_org_sk", &req.wrapped_org_sk, 2048)?;
+    let summary = state
+        .db
+        .setup_zk_org(&s.person_id, &req.org_pk, &req.device_pk, &req.wrapped_org_sk)
+        .map_err(AppError::BadRequest)?;
     Ok(Json(
-        serde_json::json!({ "approvals": approvals, "unlocked": unlocked }),
+        serde_json::to_value(summary).map_err(|e| AppError::Internal(e.to_string()))?,
     ))
+}
+
+#[derive(Deserialize)]
+struct ZkDeviceKeyReq {
+    device_pk: String,
+}
+
+async fn zk_register_device_key(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<ZkDeviceKeyReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("device_pk", &req.device_pk, 256)?;
+    state
+        .db
+        .register_zk_device_key(&s.person_id, &req.device_pk)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct ZkWrapMemberReq {
+    target_person_id: String,
+    wrapped_org_sk: String,
+}
+
+async fn zk_wrap_for_member(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Json(req): Json<ZkWrapMemberReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("target_person_id", &req.target_person_id, 64)?;
+    validate_len("wrapped_org_sk", &req.wrapped_org_sk, 2048)?;
+    state
+        .db
+        .wrap_zk_for_member(&s.person_id, &req.target_person_id, &req.wrapped_org_sk)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn zk_my_wrap(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let payload = state
+        .db
+        .get_my_zk_wrap(&s.person_id)
+        .map_err(AppError::Internal)?;
+    Ok(Json(payload))
 }
 
 async fn issue_my_share(
@@ -1843,11 +2051,23 @@ async fn main() {
 
     let packs_dir = std::env::var("PACKS_DIR").unwrap_or_else(|_| "packs".to_string());
     let packs = load_packs_from_dir(&packs_dir);
-    let db = match PodDb::open_file(&db_path, &key_path, packs) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("Startup blocked: {e}");
-            std::process::exit(1);
+    let zk_mode = std::env::var("POD_ZK_MODE").is_ok_and(|v| v == "1");
+    let db = if zk_mode {
+        let signing_key_path = data_dir.join("session_signing.key");
+        match PodDb::open_file_zk(&db_path, &signing_key_path, packs) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("Startup blocked: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        match PodDb::open_file(&db_path, &key_path, packs) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("Startup blocked: {e}");
+                std::process::exit(1);
+            }
         }
     };
 
@@ -2509,5 +2729,427 @@ mod tests {
         assert!(!text.contains("Elmont Memorial Library"));
         assert!(!text.contains("40.7037"));
         assert!(!text.contains("-73.7042"));
+    }
+
+    #[tokio::test]
+    async fn self_delete_account_revokes_session_and_removes_person() {
+        let db = test_db();
+        let cookie = cookie_for(&db, TrustRing::Ring2Vouched);
+        let app = build_router(db);
+
+        let del = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/account/delete")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del.status(), StatusCode::OK);
+
+        // Deleted session cookie is no longer authenticated (reverts to Ring 1)
+        let after = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/state")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(after.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["session"]["authenticated"], false);
+        assert_eq!(parsed["session"]["trust_ring"], 1);
+    }
+
+    #[tokio::test]
+    async fn phase0_zk_managed_pod_never_writes_master_key_or_plaintext_to_sqlite() {
+        let dir = std::env::temp_dir().join(format!("gr_zk_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("grassroots.db");
+        let signing_path = dir.join("session_signing.key");
+        let master_path = dir.join("master.key");
+        let mut packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
+        // Use non-youth adult org pack (la-seals-demo) so contact envelopes are returned to Ring 4 Stewards
+        packs.rotate_left(1);
+
+        let db = PodDb::open_file_zk(&db_path, &signing_path, packs).unwrap();
+        assert!(!master_path.exists(), "ZK managed pod must NEVER create master.key");
+        assert!(signing_path.exists(), "session_signing.key should exist");
+
+        let steward_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let app = build_router(db.clone());
+
+        // Client generates org keypair + steward device keypair locally
+        let org = crypto_vault::zk_generate_keypair();
+        let dev = crypto_vault::zk_generate_keypair();
+        let wrapped = crypto_vault::zk_wrap_org_secret_for_device(
+            &dev.public_key_b64u,
+            "demo-ring-4",
+            &org.secret_key_bytes,
+        )
+        .unwrap();
+
+        // 1) Initialize ZK org padlock
+        let setup_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zk/setup")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "org_pk": org.public_key_b64u,
+                            "device_pk": dev.public_key_b64u,
+                            "wrapped_org_sk": wrapped
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(setup_res.status(), StatusCode::OK);
+
+        // 2) Hostile overwrite of org_pk must be rejected
+        let overwrite = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zk/setup")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "org_pk": org.public_key_b64u,
+                            "device_pk": dev.public_key_b64u,
+                            "wrapped_org_sk": wrapped
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(overwrite.status(), StatusCode::BAD_REQUEST);
+
+        // 3) Plaintext check-in without zk_envelope must fail closed in ZK mode
+        let bad_ci = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/checkin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"handle":"Elena Vance","contact":"516-555-8821","district":"D2","stance":"with_us","role_tag":"attend"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_ci.status(), StatusCode::BAD_REQUEST);
+
+        // 4) Client-sealed check-in + CSV import + Leader Huddle post
+        let ci_pid = "zk-person-1";
+        let ci_env = crypto_vault::zk_seal_envelope(
+            &org.public_key_b64u,
+            &format!("people.zk|{ci_pid}"),
+            r#"{"handle":"Elena Vance","contact":"elena.vance@example.org","district":"District 2"}"#,
+        )
+        .unwrap();
+        let ok_ci = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/checkin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "person_id": ci_pid,
+                            "stance": "with_us",
+                            "role_tag": "speak",
+                            "zk_envelope": ci_env
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_ci.status(), StatusCode::OK);
+
+        let imp_pid = "zk-import-1";
+        let imp_env = crypto_vault::zk_seal_envelope(
+            &org.public_key_b64u,
+            &format!("people.zk|{imp_pid}"),
+            r#"{"handle":"Marcus Chen","contact":"516-555-8821","district":"District 4"}"#,
+        )
+        .unwrap();
+        let imp_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/people/import-batch")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "rows": [{
+                                "id": imp_pid,
+                                "stance": "on_the_fence",
+                                "zk_envelope": imp_env
+                            }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(imp_res.status(), StatusCode::OK);
+
+        let hud_id = "zk-huddle-1";
+        let hud_env = crypto_vault::zk_seal_envelope(
+            &org.public_key_b64u,
+            &format!("leader_huddle.zk|{hud_id}"),
+            "Secret board count is 4-3",
+        )
+        .unwrap();
+        let hud_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/leader-huddle")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "msg_id": hud_id,
+                            "pod_name": "All Pods",
+                            "zk_envelope": hud_env
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hud_res.status(), StatusCode::OK);
+
+        // 5) Flush SQLite WAL and scan raw disk bytes: ZERO plaintext PII may exist on disk!
+        {
+            let c = db.conn.lock().unwrap();
+            let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        let raw_db = std::fs::read(&db_path).unwrap();
+        let raw_lossy = String::from_utf8_lossy(&raw_db);
+        for forbidden in [
+            "Elena Vance",
+            "elena.vance@example.org",
+            "Marcus Chen",
+            "516-555-8821",
+            "Secret board count is 4-3",
+        ] {
+            assert!(
+                !raw_lossy.contains(forbidden),
+                "Plaintext leaked into SQLite on disk: {forbidden}"
+            );
+        }
+
+        // 6) Steward can decrypt envelopes returned by /api/state using org_sk
+        let st = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/state")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let st_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(st.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(st_json["zk"]["zk_mode"], true);
+        assert_eq!(st_json["zk"]["initialized"], true);
+        let p_row = st_json["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == ci_pid)
+            .unwrap();
+        let decrypted = crypto_vault::zk_open_envelope(
+            &org.secret_key_bytes,
+            &format!("people.zk|{ci_pid}"),
+            p_row["zk_envelope"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!(decrypted.contains("Elena Vance"));
+        assert!(decrypted.contains("elena.vance@example.org"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn phase0_two_steward_export_downloads_once_and_blocks_replay() {
+        let db = test_db();
+        let s1_tok = db.create_demo_session_for_ring(TrustRing::Ring4Steward).unwrap();
+        let (inv, _) = db
+            .create_single_use_invite(TrustRing::Ring4Steward, "demo-ring-4", TrustRing::Ring4Steward)
+            .unwrap();
+        let (s2_tok, _) = db.redeem_invite(&inv, "Steward-Two", "District 1").unwrap();
+        let c1 = format!("{SESSION_COOKIE}={s1_tok}");
+        let c2 = format!("{SESSION_COOKIE}={s2_tok}");
+        let app = build_router(db);
+
+        // Steward 1 approves (1/2, no token yet)
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/export/request")
+                    .header(header::COOKIE, &c1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let j1: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(r1.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(j1["unlocked"], false);
+        assert!(j1["download_token"].is_null());
+
+        // Steward 2 approves (2/2 -> single-use download_token issued)
+        let r2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/export/request")
+                    .header(header::COOKIE, &c2)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let j2: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(r2.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(j2["unlocked"], true);
+        let dl_tok = j2["download_token"].as_str().unwrap().to_string();
+
+        // Wrong steward cannot use Steward 2's download token
+        let wrong = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/export/download?token={dl_tok}"))
+                    .header(header::COOKIE, &c1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+
+        // Steward 2 downloads bundle once -> 200 OK + attachment header + full JSON
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/export/download?token={dl_tok}"))
+                    .header(header::COOKIE, &c2)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert!(ok
+            .headers()
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("grassroots-pod-export-"));
+        let bundle: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(ok.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(bundle["export_version"], 1);
+        assert!(bundle["people"].is_array());
+        assert!(bundle["campaigns"].is_array());
+
+        // Replay of the same token must fail (burned)
+        let replay = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/export/download?token={dl_tok}"))
+                    .header(header::COOKIE, &c2)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn phase0_csv_import_enforces_youth_and_anonymous_mode_refusal() {
+        let db = test_db(); // default pack has youth_mode = true
+        let steward_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let app = build_router(db);
+
+        // Youth mode must refuse importing contact PII
+        let bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/people/import-batch")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"rows":[{"handle_or_name":"Alex","contact":"alex@example.org","district":"D1","stance":"with_us"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        // Contact-free row in Youth mode succeeds (and gets anonymous codename)
+        let ok = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/people/import-batch")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"rows":[{"handle_or_name":"Alex","contact":"","district":"D1","stance":"with_us"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
     }
 }

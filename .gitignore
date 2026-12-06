@@ -2,8 +2,15 @@
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
 *.key
 *.enc
+*.pem
+*.bak
+*.log
 .env
+.env.*
 .DS_Store
 data/
+packs/local/

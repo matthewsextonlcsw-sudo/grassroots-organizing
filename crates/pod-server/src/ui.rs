@@ -866,15 +866,15 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       </div>
 
       <div id="aiVolButtons" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <button class="btn soft" onclick="runAi('volunteer','coach_testimony')">Coach My Testimony</button>
-        <button class="btn soft" onclick="runAi('volunteer','practice_objection')">Practice Tough Objection</button>
-        <button class="btn soft" onclick="runAi('volunteer','plain_language_check')">Simplify Flyer Language</button>
+        <button class="btn soft" data-action="runAi" data-id="volunteer" data-arg="coach_testimony">Coach My Testimony</button>
+        <button class="btn soft" data-action="runAi" data-id="volunteer" data-arg="practice_objection">Practice Tough Objection</button>
+        <button class="btn soft" data-action="runAi" data-id="volunteer" data-arg="plain_language_check">Simplify Flyer Language</button>
       </div>
 
       <div id="aiOrgButtons" style="display:none;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <button class="btn soft" onclick="runAi('organizer','analyze_on_the_fence')">Build Tomorrow's On-the-Fence Plan</button>
-        <button class="btn soft" onclick="runAi('organizer','draft_railroad_or_twist')">Draft 24h Railroad Ask &amp; Twist</button>
-        <button class="btn soft" onclick="runAi('organizer','draft_grant_narrative')">Write Zero-Fluff Funder Paragraph</button>
+        <button class="btn soft" data-action="runAi" data-id="organizer" data-arg="analyze_on_the_fence">Build Tomorrow's On-the-Fence Plan</button>
+        <button class="btn soft" data-action="runAi" data-id="organizer" data-arg="draft_railroad_or_twist">Draft 24h Railroad Ask &amp; Twist</button>
+        <button class="btn soft" data-action="runAi" data-id="organizer" data-arg="draft_grant_narrative">Write Zero-Fluff Funder Paragraph</button>
       </div>
 
       <label class="lbl">Your Draft, Question, or Field Notes (PII auto-redacted)</label>
@@ -890,7 +890,12 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
   </section>
 </main>
 
-<script>
+<script src="/app.js" defer></script>
+</body>
+</html>
+"##;
+
+pub const APP_JS: &str = r##"
 let STATE = null;
 let OFFLINE_SIM = false;
 let MAP_PAN = { x: 0, y: 0 };
@@ -901,6 +906,72 @@ let TELE_MAX = 180;
 let TELE_TIMER = null;
 const TILE_CACHE = {};
 const OSRM_CACHE = {};
+window._NEWS_ITEMS = [];
+window._NWS_ITEMS = [];
+
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' };
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"'`]/g, (c) => ESC_MAP[c]);
+}
+const raw = (s) => ({ __raw: String(s ?? '') });
+function html(strings, ...vals) {
+  let out = '';
+  for (let i = 0; i < strings.length; i++) {
+    out += strings[i];
+    if (i < vals.length) {
+      const v = vals[i];
+      out += (v && typeof v === 'object' && v.__raw !== undefined) ? v.__raw : escapeHtml(v);
+    }
+  }
+  return out;
+}
+function safeHttpsUrl(u) {
+  try {
+    const parsed = new URL(String(u || ''));
+    if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) return parsed.href;
+  } catch (_) {}
+  return '#';
+}
+function cryptoRandInt(maxExclusive) {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return buf[0] % maxExclusive;
+}
+
+// Single delegated click listener replacing all inline onclick="..." handlers
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const { action, id, arg, arg2 } = el.dataset;
+  if (action === 'runAi') return window.runAi(id, arg);
+  if (action === 'resolveNote') return window.resolveNote(id);
+  if (action === 'setStance') return window.setStance(id, arg);
+  if (action === 'editLocalNickname') return window.editLocalNickname(id, arg);
+  if (action === 'kickMember') return window.kickMember(id);
+  if (action === 'moveStop') return window.moveStop(id, arg, parseInt(arg2, 10));
+  if (action === 'selectStop') return window.selectStop(id);
+  if (action === 'selectDistrict') return window.selectDistrict(id);
+  if (action === 'selectStaging') return window.selectStaging(id);
+  if (action === 'selectNote') return window.selectNote(id);
+  if (action === 'setStopStance') return window.setStopStance(id, arg, arg2);
+  if (action === 'promoteRing') return window.promoteRing(id, parseInt(arg, 10));
+  if (action === 'removePodMember') return window.removePodMember(id, arg);
+  if (action === 'assignPodMember') return window.assignPodMember(id);
+  if (action === 'hitChannel') return window.hitChannel(id, arg === 'true');
+  if (action === 'recordPitch') return window.recordPitch(id, arg === 'true');
+  if (action === 'pushNewsToGroup') {
+    const item = window._NEWS_ITEMS[Number(id)];
+    if (item) return window.pushNewsToGroup(`${item.title} — ${item.ai_takeaway}`);
+  }
+  if (action === 'pushNewsToHuddle') {
+    const item = window._NEWS_ITEMS[Number(id)];
+    if (item) return window.pushNewsToHuddle(`${item.title} — ${item.ai_takeaway}`);
+  }
+  if (action === 'pinNwsAlert') {
+    const msg = window._NWS_ITEMS[Number(id)];
+    if (msg) return window.pinNwsAlert(msg);
+  }
+});
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -969,34 +1040,53 @@ document.getElementById('offlineToggleBtn').addEventListener('click', async () =
   drawInteractiveMap();
 });
 
-document.getElementById('cleanSignoutBtn').addEventListener('click', () => {
+document.getElementById('cleanSignoutBtn').addEventListener('click', async () => {
+  await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
   localStorage.clear();
   sessionStorage.clear();
   setQueue([]);
   syncAiOptInUi();
-  renderAll();
-  alert('Clean Sign-Out complete: local browser cache & drafts wiped for the next volunteer.');
+  await loadState();
+  alert('Clean Sign-Out complete: session revoked and local browser cache wiped.');
 });
 
 async function loadState() {
-  const ring = document.getElementById('ringPreview').value;
-  const res = await fetch('/api/state?ring=' + encodeURIComponent(ring));
+  const res = await fetch('/api/state');
   STATE = await res.json();
+  if (STATE && STATE.session && STATE.session.trust_ring) {
+    document.getElementById('ringPreview').value = String(STATE.session.trust_ring);
+  }
   renderAll();
 }
 
 document.getElementById('packSelect').addEventListener('change', async (e) => {
   MAP_PAN = { x: 0, y: 0 };
   MAP_ZOOM_DELTA = 0;
-  await fetch('/api/pack/switch', {
+  const res = await fetch('/api/pack/switch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pack_id: e.target.value })
   });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.error || 'Pack switch requires Ring 4 Steward in demo mode');
+  }
   await loadState();
 });
 
-document.getElementById('ringPreview').addEventListener('change', loadState);
+document.getElementById('ringPreview').addEventListener('change', async (e) => {
+  const ring = parseInt(e.target.value, 10);
+  const res = await fetch('/api/auth/demo-ring', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ring })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.error || 'Ring switching requires local demo mode; sign in via signed invite in production.');
+  }
+  await loadState();
+});
 
 function renderAll() {
   if (!STATE) return;
@@ -1011,7 +1101,7 @@ function renderAll() {
     mb.textContent = p.org_mode.toUpperCase() + ' Mode';
     mb.className = 'pill club';
   }
-  document.getElementById('donateLinkBtn').href = p.donate_url || '#';
+  document.getElementById('donateLinkBtn').href = safeHttpsUrl(p.donate_url);
 
   // Loops
   const active = STATE.loops.find(l => l.status === 'active') || STATE.loops[0];
@@ -1024,20 +1114,20 @@ function renderAll() {
     rBanner.style.display = 'none';
   }
 
-  document.getElementById('activeLoopBox').innerHTML = active ? `
+  document.getElementById('activeLoopBox').innerHTML = active ? html`
     <p><strong>Loop #${active.loop_number}: ${active.title}</strong> (${active.rhythm})</p>
     <p><strong>Action Date:</strong> ${active.action_date} &bull; <strong>Stage:</strong> ${active.evidence_stage}/5</p>
     <p><strong>Ask:</strong> ${active.ask}</p>
     <p class="small">Owner: ${active.owner} &bull; Backup: ${active.backup}</p>
   ` : '<p>No active loop.</p>';
 
-  document.getElementById('campaignBox').innerHTML = (STATE.campaigns || []).map(c => `
+  document.getElementById('campaignBox').innerHTML = (STATE.campaigns || []).map(c => html`
     <p><strong>${c.title}</strong></p>
     <p class="small">Target: ${c.target_name}</p>
     <p>${c.goal_sentence}</p>
   `).join('');
 
-  document.getElementById('pastLoopsBox').innerHTML = past.length ? past.map(l => `
+  document.getElementById('pastLoopsBox').innerHTML = past.length ? past.map(l => html`
     <div class="row-item">
       <div><strong>Loop #${l.loop_number}: ${l.title}</strong><br><span class="small">Learned: ${l.twist_learned || '—'}</span></div>
       <span class="badge b-with">${l.status}</span>
@@ -1045,21 +1135,21 @@ function renderAll() {
   `).join('') : '<p class="small">Close Loop #1 via the Möbius Twist Gate to see the Hand-Off Binder history grow.</p>';
 
   // Districts dropdown + Allies
-  document.getElementById('ciDistrict').innerHTML = (p.districts || []).map(d => `<option value="${d.name}">${d.name}</option>`).join('');
-  document.getElementById('alliesBox').innerHTML = (p.verified_allies || []).map(a => `
+  document.getElementById('ciDistrict').innerHTML = (p.districts || []).map(d => html`<option value="${d.name}">${d.name}</option>`).join('');
+  document.getElementById('alliesBox').innerHTML = (p.verified_allies || []).map(a => html`
     <div class="row-item"><div><strong>${a.name}</strong><br><span class="small">${a.role} &bull; ${a.location}</span></div></div>
   `).join('');
 
   // Live Active Field Notes Bar
   const notes = STATE.activity_notes || [];
   const alertsBar = document.getElementById('liveAlertsBar');
-  const ringNum = parseInt(document.getElementById('ringPreview').value, 10);
+  const ringNum = (STATE.session && STATE.session.trust_ring) || 1;
   if (notes.length) {
     alertsBar.style.display = 'block';
-    alertsBar.innerHTML = notes.map(n => `
+    alertsBar.innerHTML = notes.map(n => html`
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:2px 0;">
         <span><strong style="color:#92400e;text-transform:uppercase;">&#9888; ${n.category}:</strong> ${n.message} <span class="small">(${n.author})</span></span>
-        ${ringNum >= 2 ? `<button class="btn soft" style="padding:3px 9px;font-size:0.76rem;" onclick="resolveNote('${n.id}')">Clear</button>` : ''}
+        ${ringNum >= 3 ? raw(html`<button class="btn soft" style="padding:3px 9px;font-size:0.76rem;" data-action="resolveNote" data-id="${n.id}">Clear</button>`) : ''}
       </div>
     `).join('');
   } else {
@@ -1071,14 +1161,14 @@ function renderAll() {
   anonBtn.textContent = anon ? 'Identity: 100% Anonymous' : 'Identity: Standard';
   anonBtn.style.background = anon ? '#6b21a8' : '#292524';
   anonBtn.style.borderColor = anon ? '#d8b4fe' : '#44403c';
-  document.getElementById('ciContactWrap').style.display = anon ? 'none' : 'block';
+  document.getElementById('ciContactWrap').style.display = (anon || p.youth_mode) ? 'none' : 'block';
   document.getElementById('anonCheckinBanner').style.display = anon ? 'block' : 'none';
   if (anon) {
-    let pass = localStorage.getItem('go_anon_pass');
+    let pass = sessionStorage.getItem('go_anon_pass');
     if (!pass) {
-      const seg = () => String(Math.floor(1000 + Math.random() * 9000));
+      const seg = () => String(1000 + cryptoRandInt(9000));
       pass = `${seg()}-${seg()}-${seg()}-${seg()}`;
-      localStorage.setItem('go_anon_pass', pass);
+      sessionStorage.setItem('go_anon_pass', pass);
     }
     document.getElementById('anonPassCode').textContent = pass;
   }
@@ -1092,28 +1182,30 @@ function renderAll() {
 
   // On-the-Fence Queue
   document.getElementById('ringPrivacyNotice').textContent = anon
-    ? '100% Anonymous Mode: Zero PII Stored on Server'
-    : (ringNum >= 3 ? 'Ring 3/4: Decrypted Contacts Visible' : 'Ring 1/2: Contacts Redacted');
+    ? '100% Anonymous Mode: Server Codenames Only'
+    : (ringNum >= 3 && !p.youth_mode ? 'Ring 3/4: Decrypted Contacts Visible' : 'Ring 1/2: Contacts Redacted');
   const localNicks = getLocalNicknames();
   const sorted = [...STATE.people].sort((a, b) => (a.stance === 'on_the_fence' ? -1 : 1));
   document.getElementById('fenceList').innerHTML = sorted.map(person => {
     const cls = person.stance === 'with_us' ? 'b-with' : person.stance === 'hard_no' ? 'b-no' : 'b-fence';
-    const contactLine = person.contact_info ? ` &bull; ${person.contact_info}` : '';
+    const contactLine = person.contact_info ? raw(html` &bull; ${person.contact_info}`) : '';
     const nick = ringNum >= 3 ? localNicks[person.id] : '';
     const nickBadge = nick
-      ? ` <span class="badge" style="background:var(--purple-bg);color:var(--purple);border:1px solid #d8b4fe;" title="Saved ONLY on this device — never uploaded">Local only: ${escapeHtml(nick)}</span>`
+      ? raw(html` <span class="badge" style="background:var(--purple-bg);color:var(--purple);border:1px solid #d8b4fe;" title="Saved ONLY on this device — never uploaded">Local only: ${nick}</span>`)
       : '';
-    const safeHandle = person.handle_or_name.replace(/'/g, '');
-    return `<div class="row-item">
+    const ring3Btns = ringNum >= 3
+      ? raw(html`<button class="btn soft" style="padding:5px 9px;font-size:0.78rem;" data-action="editLocalNickname" data-id="${person.id}" data-arg="${person.handle_or_name}">Tag Locally</button><button class="btn soft" style="padding:5px 9px;font-size:0.78rem;" data-action="kickMember" data-id="${person.id}">Kick &rarr; R1</button>`)
+      : '';
+    return html`<div class="row-item">
       <div>
         <strong>${person.handle_or_name}</strong> <span class="badge ${cls}">${person.stance.replace(/_/g,' ')}</span>${nickBadge}
-        <div class="small">Ring ${person.trust_ring} &bull; ${person.district}${contactLine}${person.rest_mode ? ' &bull; ON REST LOOP' : ''}</div>
+        <div class="small">Ring ${person.trust_ring} &bull; ${person.district}${contactLine}${person.rest_mode ? ' • ON REST LOOP' : ''}</div>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="btn green" style="padding:5px 9px;font-size:0.78rem;" onclick="setStance('${person.id}','with_us')">With Us</button>
-        <button class="btn amber" style="padding:5px 9px;font-size:0.78rem;" onclick="setStance('${person.id}','on_the_fence')">On Fence</button>
-        <button class="btn red" style="padding:5px 9px;font-size:0.78rem;" onclick="setStance('${person.id}','hard_no')">Hard No</button>
-        ${ringNum >= 3 ? `<button class="btn soft" style="padding:5px 9px;font-size:0.78rem;" onclick="editLocalNickname('${person.id}','${safeHandle}')">Tag Locally</button><button class="btn soft" style="padding:5px 9px;font-size:0.78rem;" onclick="kickMember('${person.id}')">Kick &rarr; R1</button>` : ''}
+        <button class="btn green" style="padding:5px 9px;font-size:0.78rem;" data-action="setStance" data-id="${person.id}" data-arg="with_us">With Us</button>
+        <button class="btn amber" style="padding:5px 9px;font-size:0.78rem;" data-action="setStance" data-id="${person.id}" data-arg="on_the_fence">On Fence</button>
+        <button class="btn red" style="padding:5px 9px;font-size:0.78rem;" data-action="setStance" data-id="${person.id}" data-arg="hard_no">Hard No</button>
+        ${ring3Btns}
       </div>
     </div>`;
   }).join('');
@@ -1123,7 +1215,7 @@ function renderAll() {
   if (t) {
     TELE_MAX = t.speech_limit_secs || 180;
     if (!TELE_TIMER) { TELE_SECS = TELE_MAX; updateClockDisplay(); }
-    document.getElementById('targetRulesBox').innerHTML = `
+    document.getElementById('targetRulesBox').innerHTML = html`
       <strong>${t.name}</strong><br>
       <span class="small">${t.location} &bull; ${t.meeting_schedule}</span><br>
       <span class="small">${t.speaking_rules} (Timer: ${Math.floor(TELE_MAX/60)} min)</span>
@@ -1136,12 +1228,12 @@ function renderAll() {
     document.getElementById('walkRouteTitle').textContent = route.title;
     document.getElementById('walkStopsList').innerHTML = route.stops.map(s => {
       const cls = s.stance === 'with_us' ? 'b-with' : s.stance === 'hard_no' ? 'b-no' : 'b-fence';
-      return `<div class="row-item">
+      return html`<div class="row-item">
         <div><strong>#${s.order} ${s.label}</strong> <span class="badge ${cls}">${s.stance.replace(/_/g,' ')}</span><br><span class="small">${s.address}</span></div>
         <div style="display:flex;gap:4px;">
-          <button class="btn soft" style="padding:4px 8px;font-size:0.75rem;" onclick="moveStop('${route.id}','${s.id}',-1)">&#8593;</button>
-          <button class="btn soft" style="padding:4px 8px;font-size:0.75rem;" onclick="moveStop('${route.id}','${s.id}',1)">&#8595;</button>
-          <button class="btn soft" style="padding:4px 9px;font-size:0.75rem;" onclick="selectStop('${s.id}')">Inspect</button>
+          <button class="btn soft" style="padding:4px 8px;font-size:0.75rem;" data-action="moveStop" data-id="${route.id}" data-arg="${s.id}" data-arg2="-1">&#8593;</button>
+          <button class="btn soft" style="padding:4px 8px;font-size:0.75rem;" data-action="moveStop" data-id="${route.id}" data-arg="${s.id}" data-arg2="1">&#8595;</button>
+          <button class="btn soft" style="padding:4px 9px;font-size:0.75rem;" data-action="selectStop" data-id="${s.id}">Inspect</button>
         </div>
       </div>`;
     }).join('');
@@ -1160,21 +1252,21 @@ function renderAll() {
   } else {
     vBlocked.style.display = 'none';
     vContent.style.display = 'block';
-    document.getElementById('briefsBox').innerHTML = (STATE.ring3_briefs || []).map(b => `
+    document.getElementById('briefsBox').innerHTML = (STATE.ring3_briefs || []).map(b => html`
       <div class="brief-box" id="brief-${b.id}">
         <div class="watermark">${b.watermark}</div>
         <h4>${b.title}</h4>
-        <div class="brief-blur"><p>${b.rendered_body}</p><p class="small">Canary Variant: <code>${b.canary_variant}</code> &bull; ${b.native_enforcement}</p></div>
+        <div class="brief-blur"><p>${b.rendered_body}</p><p class="small">Expires: ${b.expires_at}</p></div>
       </div>
     `).join('');
-    document.getElementById('auditLogBox').innerHTML = (STATE.audit_log || []).map(a => `
+    document.getElementById('auditLogBox').innerHTML = (STATE.audit_log || []).map(a => html`
       <div style="padding:4px 0;border-bottom:1px solid #e5dfd5;"><strong>${a.event_type}</strong>: ${a.detail}</div>
     `).join('');
   }
 
-  document.getElementById('ringPreview').value && renderOrgDashboard(ringNum);
+  renderOrgDashboard(ringNum);
   // Pulses
-  document.getElementById('pulseRecentBox').innerHTML = (STATE.pulses || []).slice(0, 5).map(x => `
+  document.getElementById('pulseRecentBox').innerHTML = (STATE.pulses || []).slice(0, 5).map(x => html`
     <div class="row-item">
       <span><strong>${x.person_handle}</strong>: Load ${x.workload}/3, Ready ${x.readiness}/5 ${x.rest_switch ? '(REST)' : ''} ${x.need_backup ? '(BACKUP REQUESTED)' : ''}</span>
     </div>
@@ -1333,7 +1425,7 @@ function renderTurnByTurnBar(route) {
 }
 
 async function fetchOsrmRoute(route) {
-  if (!route || route.stops.length < 2 || OFFLINE_SIM || !navigator.onLine) return null;
+  if (!route || route.stops.length < 2 || OFFLINE_SIM || !navigator.onLine || (STATE && STATE.pack && STATE.pack.anonymous_mode)) return null;
   const key = route.id + ':' + route.stops.map(s => `${s.order}:${s.lat.toFixed(4)},${s.lng.toFixed(4)}`).join('|');
   if (OSRM_CACHE[key]) return OSRM_CACHE[key];
   try {
@@ -1384,7 +1476,7 @@ function drawInteractiveMap() {
   for (let gx = (-topLeftX % 64); gx < w; gx += 64) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke(); }
   for (let gy = (-topLeftY % 64); gy < h; gy += 64) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke(); }
 
-  if (!OFFLINE_SIM && navigator.onLine) {
+  if (!OFFLINE_SIM && navigator.onLine && !(STATE && STATE.pack && STATE.pack.anonymous_mode)) {
     const xStart = Math.floor(topLeftX / 256), xEnd = Math.floor((topLeftX + w) / 256);
     const yStart = Math.floor(topLeftY / 256), yEnd = Math.floor((topLeftY + h) / 256);
     for (let tx = xStart; tx <= xEnd; tx++) {
@@ -1415,7 +1507,7 @@ function drawInteractiveMap() {
   // Districts
   (STATE.pack.districts || []).forEach(d => {
     const dx = lon2x(d.lng, z) - topLeftX, dy = lat2y(d.lat, z) - topLeftY;
-    svgHtml += `<g style="cursor:pointer" onclick="selectDistrict('${d.id}')">
+    svgHtml += html`<g style="cursor:pointer" data-action="selectDistrict" data-id="${d.id}">
       <circle cx="${dx}" cy="${dy}" r="26" fill="rgba(29,78,216,0.14)" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="4,3"/>
       <text x="${dx}" y="${dy + 4}" text-anchor="middle" fill="#1e3a8a" font-size="11" font-weight="800">${d.name}</text>
     </g>`;
@@ -1453,7 +1545,7 @@ function drawInteractiveMap() {
       const col = s.stance === 'with_us' ? '#166534' : s.stance === 'hard_no' ? '#991b1b' : '#d97706';
       if (idx === 0) svgHtml += `<rect x="${x-20}" y="${y-31}" width="40" height="13" rx="4" fill="#166534"/><text x="${x}" y="${y-21}" text-anchor="middle" fill="#fff" font-size="8.5" font-weight="800">START</text>`;
       else if (idx + 1 === pts.length) svgHtml += `<rect x="${x-22}" y="${y-31}" width="44" height="13" rx="4" fill="#1b1a18"/><text x="${x}" y="${y-21}" text-anchor="middle" fill="#fff" font-size="8.5" font-weight="800">FINISH</text>`;
-      svgHtml += `<g style="cursor:pointer" onclick="selectStop('${s.id}')">
+      svgHtml += html`<g style="cursor:pointer" data-action="selectStop" data-id="${s.id}">
         <circle cx="${x}" cy="${y}" r="14" fill="${col}" stroke="#fff" stroke-width="2.5"/>
         <text x="${x}" y="${y + 4}" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">${s.order}</text>
       </g>`;
@@ -1463,7 +1555,7 @@ function drawInteractiveMap() {
   // Staging Areas (Purple Diamonds)
   (STATE.staging_areas || []).forEach(sa => {
     const sx = lon2x(sa.lng, z) - topLeftX, sy = lat2y(sa.lat, z) - topLeftY;
-    svgHtml += `<g style="cursor:pointer" onclick="selectStaging('${sa.id}')">
+    svgHtml += html`<g style="cursor:pointer" data-action="selectStaging" data-id="${sa.id}">
       <polygon points="${sx},${sy-13} ${sx+13},${sy} ${sx},${sy+13} ${sx-13},${sy}" fill="#6b21a8" stroke="#fff" stroke-width="2.5"/>
       <text x="${sx}" y="${sy-16}" text-anchor="middle" fill="#6b21a8" font-size="9.5" font-weight="800">STAGING</text>
     </g>`;
@@ -1473,7 +1565,7 @@ function drawInteractiveMap() {
   (STATE.activity_notes || []).forEach(n => {
     if (n.lat == null || n.lng == null) return;
     const nx = lon2x(n.lng, z) - topLeftX, ny = lat2y(n.lat, z) - topLeftY;
-    svgHtml += `<g style="cursor:pointer" onclick="selectNote('${n.id}')">
+    svgHtml += html`<g style="cursor:pointer" data-action="selectNote" data-id="${n.id}">
       <polygon points="${nx},${ny-14} ${nx+13},${ny+10} ${nx-13},${ny+10}" fill="#f59e0b" stroke="#1b1a18" stroke-width="2"/>
       <text x="${nx}" y="${ny+6}" text-anchor="middle" fill="#1b1a18" font-size="12" font-weight="900">!</text>
     </g>`;
@@ -1486,14 +1578,14 @@ window.selectDistrict = function(id) {
   const d = (STATE.pack.districts || []).find(x => x.id === id);
   if (!d) return;
   document.getElementById('selectedMapTitle').textContent = d.name;
-  document.getElementById('selectedMapDetail').innerHTML = `<p>${d.summary}</p><p class="small">Coords: ${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}</p>`;
+  document.getElementById('selectedMapDetail').innerHTML = html`<p>${d.summary}</p><p class="small">Coords: ${d.lat.toFixed(4)}, ${d.lng.toFixed(4)}</p>`;
 };
 
 window.selectStaging = function(id) {
   const sa = (STATE.staging_areas || []).find(x => x.id === id);
   if (!sa) return;
   document.getElementById('selectedMapTitle').textContent = `Staging HQ: ${sa.name}`;
-  document.getElementById('selectedMapDetail').innerHTML = `
+  document.getElementById('selectedMapDetail').innerHTML = html`
     <p><strong>${sa.address}</strong></p>
     <p><strong>Hours:</strong> ${sa.hours}</p>
     <p><strong>Supplies:</strong> ${sa.supplies}</p>
@@ -1505,10 +1597,10 @@ window.selectNote = function(id) {
   const n = (STATE.activity_notes || []).find(x => x.id === id);
   if (!n) return;
   document.getElementById('selectedMapTitle').textContent = `Live Alert (${n.category.toUpperCase()})`;
-  document.getElementById('selectedMapDetail').innerHTML = `
+  document.getElementById('selectedMapDetail').innerHTML = html`
     <p>${n.message}</p>
     <p class="small">Posted by ${n.author}</p>
-    <button class="btn soft" onclick="resolveNote('${n.id}')">Clear / Mark Resolved</button>
+    <button class="btn soft" data-action="resolveNote" data-id="${n.id}">Clear / Mark Resolved</button>
   `;
 };
 
@@ -1523,13 +1615,13 @@ window.selectStop = function(id) {
   const s = route.stops.find(x => x.id === id);
   if (!s) return;
   document.getElementById('selectedMapTitle').textContent = `Stop #${s.order}: ${s.label}`;
-  document.getElementById('selectedMapDetail').innerHTML = `
+  document.getElementById('selectedMapDetail').innerHTML = html`
     <p><strong>${s.address}</strong></p>
     <p>${s.notes}</p>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
-      <button class="btn green" onclick="setStopStance('${route.id}','${s.id}','with_us')">With Us</button>
-      <button class="btn amber" onclick="setStopStance('${route.id}','${s.id}','on_the_fence')">On the Fence</button>
-      <button class="btn red" onclick="setStopStance('${route.id}','${s.id}','hard_no')">Hard No</button>
+      <button class="btn green" data-action="setStopStance" data-id="${route.id}" data-arg="${s.id}" data-arg2="with_us">With Us</button>
+      <button class="btn amber" data-action="setStopStance" data-id="${route.id}" data-arg="${s.id}" data-arg2="on_the_fence">On the Fence</button>
+      <button class="btn red" data-action="setStopStance" data-id="${route.id}" data-arg="${s.id}" data-arg2="hard_no">Hard No</button>
     </div>
   `;
 };
@@ -1671,7 +1763,7 @@ window.runAi = async function(side, task) {
   document.getElementById('aiEngineBadge').textContent = data.engine === 'local-llm' ? 'Local LLM Active' : 'Offline Rust Coach';
   document.getElementById('aiHeadline').textContent = data.headline;
   document.getElementById('aiReply').textContent = data.reply;
-  document.getElementById('aiBullets').innerHTML = (data.bullets || []).map(b => `<li>${b}</li>`).join('');
+  document.getElementById('aiBullets').innerHTML = (data.bullets || []).map(b => html`<li>${b}</li>`).join('');
   document.getElementById('aiPrivacy').textContent = data.privacy_note;
 };
 
@@ -1808,19 +1900,18 @@ function renderOrgDashboard(ringNum) {
   `;
 
   document.getElementById('dashAlertsList').innerHTML = notes.length
-    ? notes.map(n => `<div class="row-item"><span><strong>${n.category.toUpperCase()}:</strong> ${escapeHtml(n.message)}</span><button class="btn soft" style="padding:3px 8px;font-size:0.75rem;" onclick="resolveNote('${n.id}')">Clear</button></div>`).join('')
+    ? notes.map(n => html`<div class="row-item"><span><strong>${n.category.toUpperCase()}:</strong> ${n.message}</span><button class="btn soft" style="padding:3px 8px;font-size:0.75rem;" data-action="resolveNote" data-id="${n.id}">Clear</button></div>`).join('')
     : '<p class="small">No active field alerts.</p>';
 
   const localNicks = getLocalNicknames();
   document.getElementById('dashFenceList').innerHTML = fence.length
     ? fence.slice(0, 5).map(person => {
-        const nick = localNicks[person.id] ? ` <span class="badge" style="background:var(--purple-bg);color:var(--purple);">Local: ${escapeHtml(localNicks[person.id])}</span>` : '';
-        const safeH = person.handle_or_name.replace(/'/g, '');
-        return `<div class="row-item">
-          <div><strong>${escapeHtml(person.handle_or_name)}</strong>${nick}<br><span class="small">${escapeHtml(person.district)} • Ring ${person.trust_ring}</span></div>
+        const nick = localNicks[person.id] ? raw(html` <span class="badge" style="background:var(--purple-bg);color:var(--purple);">Local: ${localNicks[person.id]}</span>`) : '';
+        return html`<div class="row-item">
+          <div><strong>${person.handle_or_name}</strong>${nick}<br><span class="small">${person.district} • Ring ${person.trust_ring}</span></div>
           <div style="display:flex;gap:5px;">
-            <button class="btn green" style="padding:4px 8px;font-size:0.75rem;" onclick="setStance('${person.id}','with_us')">With Us</button>
-            <button class="btn soft" style="padding:4px 8px;font-size:0.75rem;" onclick="editLocalNickname('${person.id}','${safeH}')">Tag Locally</button>
+            <button class="btn green" style="padding:4px 8px;font-size:0.75rem;" data-action="setStance" data-id="${person.id}" data-arg="with_us">With Us</button>
+            <button class="btn soft" style="padding:4px 8px;font-size:0.75rem;" data-action="editLocalNickname" data-id="${person.id}" data-arg="${person.handle_or_name}">Tag Locally</button>
           </div>
         </div>`;
       }).join('')
@@ -1856,9 +1947,9 @@ function renderOrgDashboard(ringNum) {
     const members = people.filter(x => x.trust_ring === t.ring);
     const nodes = members.length ? members.map(m => {
       const nick = localNicks[m.id] ? ` (${escapeHtml(localNicks[m.id])})` : '';
-      const upBtn = t.ring < 4 ? `<button class="btn soft" style="padding:2px 6px;font-size:0.7rem;" onclick="promoteRing('${m.id}',${t.ring + 1})">&uarr;</button>` : '';
-      const dnBtn = t.ring > 1 ? `<button class="btn soft" style="padding:2px 6px;font-size:0.7rem;" onclick="promoteRing('${m.id}',${t.ring - 1})">&darr;</button>` : '';
-      return `<div class="org-node"><span><strong>${escapeHtml(m.handle_or_name)}</strong>${nick} <span class="small">${escapeHtml(m.district)}</span></span>${upBtn}${dnBtn}</div>`;
+      const upBtn = t.ring < 4 ? raw(html`<button class="btn soft" style="padding:2px 6px;font-size:0.7rem;" data-action="promoteRing" data-id="${m.id}" data-arg="${t.ring + 1}">&uarr;</button>`) : '';
+      const dnBtn = t.ring > 1 ? raw(html`<button class="btn soft" style="padding:2px 6px;font-size:0.7rem;" data-action="promoteRing" data-id="${m.id}" data-arg="${t.ring - 1}">&darr;</button>`) : '';
+      return html`<div class="org-node"><span><strong>${m.handle_or_name}</strong>${nick ? raw(nick) : ''} <span class="small">${m.district}</span></span>${upBtn}${dnBtn}</div>`;
     }).join('') : '<span class="small">None in this ring yet.</span>';
     return `${idx > 0 ? '<div class="org-connector"></div>' : ''}<div class="org-tier ${t.cls}"><strong>${t.title}</strong> (${members.length})<div class="org-nodes">${nodes}</div></div>`;
   }).join('');
@@ -1874,23 +1965,22 @@ function renderOrgDashboard(ringNum) {
         const mems = pod.members || [];
         const memPills = mems.length ? mems.map(m => {
           const mp = people.find(x => x.handle_or_name === m);
-          const mn = mp && localNicks[mp.id] ? ` (${escapeHtml(localNicks[mp.id])})` : '';
-          const safeM = m.replace(/'/g, '');
-          return `<span class="badge" style="background:var(--soft);color:var(--ink);border:1px solid var(--border);display:inline-flex;align-items:center;gap:4px;text-transform:none;">${escapeHtml(m)}${mn}<button type="button" onclick="removePodMember('${pod.id}','${safeM}')" style="border:none;background:none;cursor:pointer;color:var(--red);font-weight:800;padding:0 2px;">&times;</button></span>`;
+          const mn = mp && localNicks[mp.id] ? ` (${localNicks[mp.id]})` : '';
+          return html`<span class="badge" style="background:var(--soft);color:var(--ink);border:1px solid var(--border);display:inline-flex;align-items:center;gap:4px;text-transform:none;">${m}${mn}<button type="button" data-action="removePodMember" data-id="${pod.id}" data-arg="${m}" style="border:none;background:none;cursor:pointer;color:var(--red);font-weight:800;padding:0 2px;">&times;</button></span>`;
         }).join(' ') : '<span class="small">No members assigned yet.</span>';
-        const opts = allHandles.map(h => `<option value="${escapeHtml(h)}">${escapeHtml(h)}</option>`).join('');
-        return `<div class="row-item" style="flex-direction:column;align-items:stretch;gap:6px;">
+        const opts = allHandles.map(h => html`<option value="${h}">${h}</option>`).join('');
+        return html`<div class="row-item" style="flex-direction:column;align-items:stretch;gap:6px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
             <div>
-              <strong>${escapeHtml(pod.name)}</strong> <span class="badge ${stCls}">${escapeHtml(pod.status.replace('_',' '))}</span>
-              <div class="small">${escapeHtml(pod.focus_area)} &bull; <span class="badge" style="background:var(--purple-bg);color:var(--purple);text-transform:none;">Pod Leader: ${escapeHtml(pod.lead)}${leadNick}</span> &bull; ${mems.length} members</div>
+              <strong>${pod.name}</strong> <span class="badge ${stCls}">${pod.status.replace('_',' ')}</span>
+              <div class="small">${pod.focus_area} &bull; <span class="badge" style="background:var(--purple-bg);color:var(--purple);text-transform:none;">Pod Leader: ${pod.lead}${leadNick ? raw(leadNick) : ''}</span> &bull; ${mems.length} members</div>
             </div>
-            <span class="badge b-fence">${escapeHtml(pod.hosting_mode)}</span>
+            <span class="badge b-fence">${pod.hosting_mode}</span>
           </div>
-          <div style="display:flex;flex-wrap:wrap;gap:5px;">${memPills}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px;">${raw(memPills)}</div>
           <div style="display:flex;gap:6px;align-items:center;">
-            <select id="podAddSel-${pod.id}" class="field" style="flex:1;margin:0;padding:5px 8px;font-size:0.8rem;">${opts}</select>
-            <button class="btn soft" style="padding:5px 10px;font-size:0.78rem;" onclick="assignPodMember('${pod.id}')">+ Assign Member</button>
+            <select id="podAddSel-${pod.id}" class="field" style="flex:1;margin:0;padding:5px 8px;font-size:0.8rem;">${raw(opts)}</select>
+            <button class="btn soft" style="padding:5px 10px;font-size:0.78rem;" data-action="assignPodMember" data-id="${pod.id}">+ Assign Member</button>
           </div>
         </div>`;
       }).join('')
@@ -1932,10 +2022,10 @@ function renderOrgDashboard(ringNum) {
   }).join('');
 
   const channels = STATE.marketing_channels || [];
-  document.getElementById('dashQrChannels').innerHTML = channels.map(ch => `
+  document.getElementById('dashQrChannels').innerHTML = channels.map(ch => html`
     <div class="row-item" style="padding:5px 0;">
-      <span><strong>${escapeHtml(ch.label)}</strong> <span class="small">(${ch.scans} scans, ${ch.referrals} friend RSVPs)</span></span>
-      <button class="btn soft" style="padding:3px 8px;font-size:0.74rem;" onclick="hitChannel('${ch.id}',false)">+1 Scan</button>
+      <span><strong>${ch.label}</strong> <span class="small">(${ch.scans} scans, ${ch.referrals} friend RSVPs)</span></span>
+      <button class="btn soft" style="padding:3px 8px;font-size:0.74rem;" data-action="hitChannel" data-id="${ch.id}" data-arg="false">+1 Scan</button>
     </div>
   `).join('');
 
@@ -1956,8 +2046,8 @@ function renderOrgDashboard(ringNum) {
         <div class="small">${pt.converted} flipped With Us / ${pt.tries} tries</div>
       </div>
       <div style="display:flex;gap:4px;">
-        <button class="btn soft" style="padding:3px 7px;font-size:0.73rem;" onclick="recordPitch('${pt.id}',false)">+ Tried</button>
-        <button class="btn green" style="padding:3px 7px;font-size:0.73rem;" onclick="recordPitch('${pt.id}',true)">+ Flipped</button>
+        <button class="btn soft" style="padding:3px 7px;font-size:0.73rem;" data-action="recordPitch" data-id="${pt.id}" data-arg="false">+ Tried</button>
+        <button class="btn green" style="padding:3px 7px;font-size:0.73rem;" data-action="recordPitch" data-id="${pt.id}" data-arg="true">+ Flipped</button>
       </div>
     </div>`;
   }).join('');
@@ -2044,22 +2134,22 @@ async function loadNewsRadar() {
     el.innerHTML = '<p class="small">No matching news items for that filter.</p>';
     return;
   }
-  el.innerHTML = items.slice(0, 6).map((it, idx) => {
+  window._NEWS_ITEMS = items.slice(0, 6);
+  el.innerHTML = window._NEWS_ITEMS.map((it, idx) => {
     const scopeBadge = it.scope === 'local' ? 'b-with' : 'b-fence';
-    const msgText = `${it.title} — ${it.ai_takeaway}`.replace(/'/g, '');
-    return `<div class="row-item" style="flex-direction:column;align-items:stretch;gap:4px;">
+    return html`<div class="row-item" style="flex-direction:column;align-items:stretch;gap:4px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
         <div>
-          <span class="badge ${scopeBadge}">${escapeHtml(it.scope)}</span>
-          <span class="small">${escapeHtml(it.source)} &bull; ${escapeHtml(it.published)}</span><br>
-          <a href="${escapeHtml(it.link)}" target="_blank" rel="noopener noreferrer" style="font-weight:700;color:var(--ink);">${escapeHtml(it.title)}</a>
+          <span class="badge ${scopeBadge}">${it.scope}</span>
+          <span class="small">${it.source} &bull; ${it.published}</span><br>
+          <a href="${safeHttpsUrl(it.link)}" target="_blank" rel="noopener noreferrer" style="font-weight:700;color:var(--ink);">${it.title}</a>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="btn amber" style="padding:4px 9px;font-size:0.75rem;" onclick="pushNewsToGroup('${msgText}')">Push to Group</button>
-          <button class="btn sec" style="padding:4px 9px;font-size:0.75rem;" onclick="pushNewsToHuddle('${msgText}')">Send to Leaders Huddle</button>
+          <button class="btn amber" style="padding:4px 9px;font-size:0.75rem;" data-action="pushNewsToGroup" data-id="${idx}">Push to Group</button>
+          <button class="btn sec" style="padding:4px 9px;font-size:0.75rem;" data-action="pushNewsToHuddle" data-id="${idx}">Send to Leaders Huddle</button>
         </div>
       </div>
-      <div class="small">${escapeHtml(it.ai_takeaway)}</div>
+      <div class="small">${it.ai_takeaway}</div>
     </div>`;
   }).join('');
 }
@@ -2160,8 +2250,8 @@ document.getElementById('toggleAnonModeBtn').addEventListener('click', async () 
 });
 document.getElementById('genCodenameBtn').addEventListener('click', () => {
   const words = ['Oak','Cedar','Maple','Pine','Birch','River','Harbor','Meadow','Brook','Linden'];
-  const w = words[Math.floor(Math.random() * words.length)];
-  const n = Math.floor(100 + Math.random() * 900);
+  const w = words[cryptoRandInt(words.length)];
+  const n = 100 + cryptoRandInt(900);
   document.getElementById('ciHandle').value = `${w}-${n}`;
 });
 
@@ -2172,10 +2262,10 @@ function renderPublicFeeds() {
     el.innerHTML = '<p class="small">No custom public feeds yet.</p>';
     return;
   }
-  el.innerHTML = feeds.map(f => `
+  el.innerHTML = feeds.map(f => html`
     <div class="row-item" style="padding:6px 0;">
       <span><span class="badge b-fence">${f.kind}</span> <strong>${f.label}</strong></span>
-      <a class="btn soft" href="${f.url}" target="_blank" rel="noopener noreferrer" style="padding:4px 9px;font-size:0.76rem;text-decoration:none;">Open Feed</a>
+      <a class="btn soft" href="${safeHttpsUrl(f.url)}" target="_blank" rel="noopener noreferrer" style="padding:4px 9px;font-size:0.76rem;text-decoration:none;">Open Feed</a>
     </div>
   `).join('');
 }
@@ -2183,8 +2273,10 @@ function renderPublicFeeds() {
 async function loadNwsAlerts() {
   const box = document.getElementById('nwsAlertsBox');
   if (!STATE || !STATE.pack) return;
-  if (OFFLINE_SIM || !navigator.onLine) {
-    box.textContent = 'Offline Mode — live weather check paused (local field notes still active).';
+  if (OFFLINE_SIM || !navigator.onLine || STATE.pack.anonymous_mode) {
+    box.textContent = STATE.pack.anonymous_mode
+      ? 'Anonymous Mode — external weather API calls disabled to protect your IP.'
+      : 'Offline Mode — live weather check paused (local field notes still active).';
     return;
   }
   const lat = Number(STATE.pack.map_center_lat).toFixed(4);
@@ -2197,17 +2289,21 @@ async function loadNwsAlerts() {
     const data = await res.json();
     const features = data.features || [];
     if (!features.length) {
-      box.innerHTML = `<span class="badge b-with">All Clear</span> No active NWS watches or warnings for ${STATE.pack.place} (${new Date().toLocaleTimeString()}).`;
+      box.innerHTML = html`<span class="badge b-with">All Clear</span> No active NWS watches or warnings for ${STATE.pack.place} (${new Date().toLocaleTimeString()}).`;
       return;
     }
-    box.innerHTML = features.slice(0, 4).map(f => {
+    const top = features.slice(0, 4);
+    window._NWS_ITEMS = top.map(f => {
+      const props = f.properties || {};
+      return props.headline || props.event || 'Weather Alert';
+    });
+    box.innerHTML = top.map((f, idx) => {
       const props = f.properties || {};
       const title = props.event || 'Weather Alert';
       const headline = props.headline || title;
-      const safeMsg = headline.replace(/'/g, '');
-      return `<div class="row-item" style="padding:6px 0;">
+      return html`<div class="row-item" style="padding:6px 0;">
         <div><strong style="color:var(--red);">${title}</strong><br><span class="small">${headline}</span></div>
-        <button class="btn amber" style="padding:4px 9px;font-size:0.75rem;" onclick="pinNwsAlert('${safeMsg}')">Pin to Live Bar</button>
+        <button class="btn amber" style="padding:4px 9px;font-size:0.75rem;" data-action="pinNwsAlert" data-id="${idx}">Pin to Live Bar</button>
       </div>`;
     }).join('');
   } catch (_) {
@@ -2240,9 +2336,6 @@ document.getElementById('addFeedBtn').addEventListener('click', async () => {
   await loadState();
 });
 
-function escapeHtml(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 function getLocalNicknames() {
   return JSON.parse(localStorage.getItem('go_local_nicknames') || '{}');
 }
@@ -2260,9 +2353,6 @@ window.editLocalNickname = function(personId, handle) {
 setQueue(getQueue());
 syncAiOptInUi();
 loadState();
-</script>
-</body>
-</html>
 "##;
 
 pub const MANIFEST_JSON: &str = r##"{

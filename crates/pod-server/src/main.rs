@@ -2,33 +2,239 @@ mod ai;
 mod db;
 mod ui;
 
-use std::{fs, net::SocketAddr, path::Path};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, Instant},
+};
 
 use axum::{
-    extract::{Path as AxumPath, Query, State},
-    http::{header, StatusCode},
-    response::{Html, IntoResponse},
+    async_trait,
+    extract::{DefaultBodyLimit, FromRequestParts, Path as AxumPath, Query, Request, State},
+    http::{
+        header::{self, HeaderName, HeaderValue},
+        request::Parts,
+        Method, StatusCode,
+    },
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use chrono::Utc;
 use core_domain::{
-    validate_target_for_mode, LocalPack, MobiusTwistInput, PersonPublicView, PulseCheckin,
-    StagingArea, Stance, TargetKind,
+    validate_c3_text_nonpartisan, validate_public_feed_url, validate_target_for_mode, LocalPack,
+    MobiusTwistInput, PersonPublicView, PulseCheckin, StagingArea, Stance, TargetKind, TrustRing,
 };
-use db::PodDb;
+use db::{AuthSession, PodDb};
 use pdf_kit::{
     render_action_sheet_html, render_bilingual_qr_flyer_html, render_impact_report_html,
     render_walk_map_sheet_html, ImpactMetrics,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use tower_http::set_header::SetResponseHeaderLayer;
+
+pub const SESSION_COOKIE: &str = "pod_session";
+const NEWS_CACHE_TTL: Duration = Duration::from_secs(300);
+
+type NewsCache = Arc<RwLock<Option<(Instant, Vec<NewsItem>)>>>;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: PodDb,
+    pub demo_mode: bool,
+    pub news_cache: NewsCache,
+    pub rate_limits: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
+}
+
+impl AppState {
+    pub fn new(db: PodDb, demo_mode: bool) -> Self {
+        Self {
+            db,
+            demo_mode,
+            news_cache: Arc::new(RwLock::new(None)),
+            rate_limits: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn check_rate_limit(&self, bucket: &str, max_per_min: u32) -> Result<(), AppError> {
+        let mut map = self.rate_limits.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        let entry = map.entry(bucket.to_string()).or_insert((0, now));
+        if now.duration_since(entry.1) >= Duration::from_secs(60) {
+            *entry = (1, now);
+            return Ok(());
+        }
+        if entry.0 >= max_per_min {
+            return Err(AppError::TooManyRequests(
+                "Rate limit exceeded; please wait a moment",
+            ));
+        }
+        entry.0 += 1;
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub enum AppError {
+    BadRequest(String),
+    Unauthorized(&'static str),
+    Forbidden(&'static str),
+    NotFound(&'static str),
+    TooManyRequests(&'static str),
+    Internal(String),
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (status, msg) = match self {
+            AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+            AppError::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m.to_string()),
+            AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m.to_string()),
+            AppError::NotFound(m) => (StatusCode::NOT_FOUND, m.to_string()),
+            AppError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m.to_string()),
+            AppError::Internal(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error".to_string(),
+            ),
+        };
+        (status, Json(serde_json::json!({ "error": msg }))).into_response()
+    }
+}
+
+fn extract_cookie(parts: &Parts, name: &str) -> Option<String> {
+    let header_val = parts.headers.get(header::COOKIE)?.to_str().ok()?;
+    for pair in header_val.split(';') {
+        let (k, v) = pair.trim().split_once('=')?;
+        if k.trim() == name && !v.trim().is_empty() {
+            return Some(v.trim().to_string());
+        }
+    }
+    None
+}
+
+fn build_session_cookie(token: &str, clear: bool) -> String {
+    let secure = std::env::var("GRASSROOTS_COOKIE_SECURE").is_ok_and(|v| v == "1");
+    let sec_flag = if secure { "; Secure" } else { "" };
+    if clear {
+        format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{sec_flag}")
+    } else {
+        format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200{sec_flag}")
+    }
+}
+
+/// Optional authenticated session (None = unauthenticated Ring 1 visitor).
+pub struct OptionalSession(pub Option<AuthSession>);
+
+#[async_trait]
+impl FromRequestParts<AppState> for OptionalSession {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let Some(token) = extract_cookie(parts, SESSION_COOKIE) else {
+            return Ok(OptionalSession(None));
+        };
+        let sess = state
+            .db
+            .session_for_token(&token)
+            .map_err(AppError::Internal)?;
+        Ok(OptionalSession(sess))
+    }
+}
+
+/// Enforces an authenticated session with at least `N` Trust Ring.
+pub struct MinRing<const N: u8>(pub AuthSession);
+
+#[async_trait]
+impl<const N: u8> FromRequestParts<AppState> for MinRing<N> {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let OptionalSession(opt) = OptionalSession::from_request_parts(parts, state).await?;
+        let sess = opt.ok_or(AppError::Unauthorized("Sign-in session required"))?;
+        if (sess.ring as u8) < N {
+            return Err(AppError::Forbidden("Insufficient trust ring for this action"));
+        }
+        Ok(MinRing(sess))
+    }
+}
+
+fn is_allowed_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if h.is_empty() {
+        return true; // Allow unit tests that omit Host header
+    }
+    let host_only = if h.starts_with('[') {
+        h.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        h.split(':').next().unwrap_or("")
+    };
+    if matches!(host_only, "127.0.0.1" | "localhost" | "::1") {
+        return true;
+    }
+    if let Ok(extra) = std::env::var("GRASSROOTS_ALLOWED_HOST") {
+        if host_only.eq_ignore_ascii_case(extra.trim()) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn host_origin_guard(req: Request, next: Next) -> Response {
+    if let Some(host) = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()) {
+        if !is_allowed_host(host) {
+            return (
+                StatusCode::MISDIRECTED_REQUEST,
+                Json(serde_json::json!({ "error": "Unknown Host header rejected" })),
+            )
+                .into_response();
+        }
+    }
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        if let Some(origin) = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+        {
+            let ok = origin
+                .split_once("://")
+                .map(|(_, h)| is_allowed_host(h))
+                .unwrap_or(false);
+            if !ok {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({ "error": "Cross-site request blocked" })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    next.run(req).await
+}
+
+fn validate_len(field: &str, value: &str, max_chars: usize) -> Result<(), AppError> {
+    if value.chars().count() > max_chars {
+        return Err(AppError::BadRequest(format!(
+            "{field} exceeds maximum length of {max_chars} characters"
+        )));
+    }
+    Ok(())
+}
 
 fn load_packs_from_dir(dir: &str) -> Vec<LocalPack> {
     let mut out = Vec::new();
     let order = ["hempstead-ny.json", "la-seals-demo.json", "club-demo.json"];
     for file in order {
         let p = Path::new(dir).join(file);
-        if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(raw) = std::fs::read_to_string(&p) {
             if let Ok(pack) = serde_json::from_str::<LocalPack>(&raw) {
                 out.push(pack);
             }
@@ -38,11 +244,23 @@ fn load_packs_from_dir(dir: &str) -> Vec<LocalPack> {
 }
 
 pub fn build_router(db: PodDb) -> Router {
+    build_router_with_mode(db, false)
+}
+
+pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
+    const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://api.weather.gov https://router.project-osrm.org; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+    let state = AppState::new(db, demo_mode);
     Router::new()
         .route("/", get(serve_index))
+        .route("/checkin", get(serve_index))
+        .route("/app.js", get(serve_app_js))
         .route("/manifest.json", get(serve_manifest))
         .route("/sw.js", get(serve_sw))
         .route("/health", get(health))
+        .route("/api/auth/redeem-invite", post(redeem_invite))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/demo-ring", post(demo_switch_ring))
         .route("/api/state", get(get_state))
         .route("/api/pack/switch", post(switch_pack))
         .route("/api/org/anonymous-mode", post(set_anonymous_mode))
@@ -79,16 +297,47 @@ pub fn build_router(db: PodDb) -> Router {
         .route("/api/testimony/log", post(log_testimony))
         .route("/api/export/request", post(request_export))
         .route("/api/backup/split-key", post(split_key_backup))
+        .route("/api/backup/recover-verify", post(verify_recovery_backup))
         .route("/api/ring3/briefs", get(get_ring3_briefs))
         .route("/print/action-sheet", get(print_action_sheet))
         .route("/print/flyer", get(print_flyer))
         .route("/print/walk-map", get(print_walk_map))
         .route("/print/impact-report", get(print_impact_report))
-        .with_state(db)
+        .layer(DefaultBodyLimit::max(32 * 1024))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CSP),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static("noindex, nofollow"),
+        ))
+        .layer(middleware::from_fn(host_origin_guard))
+        .with_state(state)
 }
 
 async fn serve_index() -> impl IntoResponse {
     Html(ui::INDEX_HTML)
+}
+
+async fn serve_app_js() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], ui::APP_JS)
 }
 
 async fn serve_manifest() -> impl IntoResponse {
@@ -103,56 +352,242 @@ async fn health() -> impl IntoResponse {
     Json(serde_json::json!({ "status": "ok", "service": "pod-server", "version": "0.1.0" }))
 }
 
+// ---------- Auth Endpoints ----------
+
 #[derive(Deserialize)]
-struct StateQuery {
-    ring: Option<u8>,
+struct RedeemInviteReq {
+    token: String,
+    handle: String,
+    district: String,
 }
 
-async fn get_state(State(db): State<PodDb>, Query(q): Query<StateQuery>) -> impl IntoResponse {
-    let ring = q.ring.unwrap_or(4);
-    let mut pack = db.active_pack().unwrap();
-    if ring < 3 || pack.anonymous_mode {
-        pack.sample_people.clear();
-        if ring < 3 {
-            pack.sample_briefs.clear();
+async fn redeem_invite(
+    State(state): State<AppState>,
+    Json(req): Json<RedeemInviteReq>,
+) -> Result<Response, AppError> {
+    validate_len("handle", &req.handle, 64)?;
+    validate_len("district", &req.district, 64)?;
+    let (session_token, ring) = state
+        .db
+        .redeem_invite(&req.token, &req.handle, &req.district)
+        .map_err(AppError::BadRequest)?;
+    let cookie = build_session_cookie(&session_token, false);
+    let mut resp = Json(serde_json::json!({ "ok": true, "trust_ring": ring as u8 })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    Ok(resp)
+}
+
+async fn logout(State(state): State<AppState>, req: Request) -> Result<Response, AppError> {
+    if let Some(raw_cookie) = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for pair in raw_cookie.split(';') {
+            if let Some((k, v)) = pair.trim().split_once('=') {
+                if k.trim() == SESSION_COOKIE {
+                    let _ = state.db.revoke_session(v.trim());
+                }
+            }
         }
     }
-    let campaigns = db.list_campaigns().unwrap_or_default();
-    let loops = db.list_loops().unwrap_or_default();
-    let people_steward = db.list_people_steward().unwrap_or_default();
-    let people_json: serde_json::Value = if ring >= 3 && !pack.anonymous_mode {
-        serde_json::to_value(&people_steward).unwrap()
+    let cookie = build_session_cookie("", true);
+    let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+struct DemoRingReq {
+    ring: u8,
+}
+
+/// Only active when server is explicitly started in local `GRASSROOTS_DEMO_MODE=1`.
+async fn demo_switch_ring(
+    State(state): State<AppState>,
+    Json(req): Json<DemoRingReq>,
+) -> Result<Response, AppError> {
+    if !state.demo_mode {
+        return Err(AppError::Forbidden(
+            "Demo ring switching is disabled outside local demo mode",
+        ));
+    }
+    let ring = TrustRing::try_from(req.ring)
+        .map_err(|_| AppError::BadRequest("Invalid trust ring (1..=4)".to_string()))?;
+    let token = state
+        .db
+        .create_demo_session_for_ring(ring)
+        .map_err(AppError::Internal)?;
+    let cookie = build_session_cookie(&token, false);
+    let mut resp = Json(serde_json::json!({ "ok": true, "trust_ring": ring as u8 })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    Ok(resp)
+}
+
+// ---------- State (Strictly Server-Enforced Ring) ----------
+
+async fn get_state(
+    State(state): State<AppState>,
+    OptionalSession(sess): OptionalSession,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let ring: u8 = sess.as_ref().map(|s| s.ring as u8).unwrap_or(1);
+    let mut pack = state.db.active_pack().map_err(AppError::Internal)?;
+    pack.sample_people.clear();
+    pack.sample_briefs.clear();
+    if ring < 3 || pack.anonymous_mode {
+        for pod in &mut pack.pods {
+            pod.members.clear();
+        }
+    }
+
+    let campaigns = state.db.list_campaigns().map_err(|e| AppError::Internal(e.to_string()))?;
+    let activity_notes = state
+        .db
+        .list_active_notes()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
+    // Unauthenticated / Ring 1 receives minimal public info only — zero people, zero addresses, zero pulses, zero pods, zero vault.
+    if ring < 2 {
+        let public_notes: Vec<serde_json::Value> = activity_notes
+            .into_iter()
+            .map(|n| {
+                serde_json::json!({
+                    "id": n["id"],
+                    "category": n["category"],
+                    "message": n["message"],
+                    "author": "Field Alert",
+                    "created_at": n["created_at"]
+                })
+            })
+            .collect();
+        return Ok(Json(serde_json::json!({
+            "session": { "authenticated": sess.is_some(), "trust_ring": ring, "demo_mode": state.demo_mode },
+            "pack": pack,
+            "campaigns": campaigns,
+            "loops": [],
+            "people": [],
+            "walk_routes": [],
+            "staging_areas": [],
+            "activity_notes": public_notes,
+            "pods": [],
+            "marketing_channels": [],
+            "ab_pitches": [],
+            "leader_huddle": [],
+            "pulses": [],
+            "ring3_briefs": [],
+            "audit_log": []
+        })));
+    }
+
+    let loops = state
+        .db
+        .list_loops()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let people_steward = state
+        .db
+        .list_people_steward()
+        .map_err(AppError::Internal)?;
+    let show_contacts = ring >= 3 && !pack.anonymous_mode && !pack.youth_mode;
+    let people_json: serde_json::Value = if show_contacts {
+        serde_json::to_value(&people_steward).map_err(|e| AppError::Internal(e.to_string()))?
     } else {
         let redacted: Vec<PersonPublicView> = people_steward
             .iter()
             .map(|p| p.redact_for_outer_ring())
             .collect();
-        serde_json::to_value(&redacted).unwrap()
+        serde_json::to_value(&redacted).map_err(|e| AppError::Internal(e.to_string()))?
     };
-    let walk_routes = db.list_walk_routes().unwrap_or_default();
-    let staging_areas = db.list_staging_areas().unwrap_or_default();
-    let activity_notes = db.list_active_notes().unwrap_or_default();
-    let pods = db.list_pods().unwrap_or_default();
-    let marketing_channels = db.list_marketing_channels().unwrap_or_default();
-    let ab_pitches = db.list_ab_pitches().unwrap_or_default();
-    let leader_huddle = if ring >= 3 {
-        db.list_leader_messages().unwrap_or_default()
+
+    let mut walk_routes = state
+        .db
+        .list_walk_routes()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let mut staging_areas = state
+        .db
+        .list_staging_areas()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    if pack.anonymous_mode && ring < 3 {
+        for r in &mut walk_routes {
+            for s in &mut r.stops {
+                s.address = "[Redacted in Anonymous Mode]".to_string();
+                s.notes = String::new();
+            }
+        }
+        for sa in &mut staging_areas {
+            sa.captain = "Staging Captain".to_string();
+        }
+    }
+
+    let pods = if ring >= 3 {
+        state
+            .db
+            .list_pods()
+            .map_err(|e| AppError::Internal(e.to_string()))?
     } else {
         vec![]
     };
-    let pulses = db.list_pulses().unwrap_or_default();
+    let marketing_channels = if ring >= 3 {
+        state
+            .db
+            .list_marketing_channels()
+            .map_err(|e| AppError::Internal(e.to_string()))?
+    } else {
+        vec![]
+    };
+    let ab_pitches = if ring >= 3 {
+        state
+            .db
+            .list_ab_pitches()
+            .map_err(|e| AppError::Internal(e.to_string()))?
+    } else {
+        vec![]
+    };
+    let leader_huddle = if ring >= 3 {
+        state
+            .db
+            .list_leader_messages()
+            .map_err(AppError::Internal)?
+    } else {
+        vec![]
+    };
+    let pulses = if ring >= 3 {
+        state
+            .db
+            .list_pulses()
+            .map_err(|e| AppError::Internal(e.to_string()))?
+    } else {
+        vec![]
+    };
+    let viewer_id = sess
+        .as_ref()
+        .map(|s| s.person_id.as_str())
+        .unwrap_or("anonymous");
     let briefs = if ring >= 3 {
-        db.list_ring3_briefs_for_viewer("steward-demo").unwrap_or_default()
+        state
+            .db
+            .list_ring3_briefs_for_viewer(viewer_id)
+            .map_err(AppError::Internal)?
     } else {
         vec![]
     };
     let audit = if ring >= 4 {
-        db.list_audit_log().unwrap_or_default()
+        state
+            .db
+            .list_audit_log()
+            .map_err(|e| AppError::Internal(e.to_string()))?
     } else {
         vec![]
     };
 
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
+        "session": {
+            "authenticated": true,
+            "trust_ring": ring,
+            "handle": sess.as_ref().map(|s| s.handle.as_str()).unwrap_or(""),
+            "demo_mode": state.demo_mode
+        },
         "pack": pack,
         "campaigns": campaigns,
         "loops": loops,
@@ -167,21 +602,41 @@ async fn get_state(State(db): State<PodDb>, Query(q): Query<StateQuery>) -> impl
         "pulses": pulses,
         "ring3_briefs": briefs,
         "audit_log": audit
-    }))
+    })))
 }
+
+// ---------- Steward / Org Controls ----------
 
 #[derive(Deserialize)]
 struct SwitchPackReq {
     pack_id: String,
 }
 
-async fn switch_pack(State(db): State<PodDb>, Json(req): Json<SwitchPackReq>) -> impl IntoResponse {
-    if let Some(pack) = db.packs.iter().find(|p| p.id == req.pack_id).cloned() {
-        let _ = db.load_pack(&pack);
-        (StatusCode::OK, Json(serde_json::json!({ "switched_to": pack.id })))
-    } else {
-        (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Pack not found" })))
+async fn switch_pack(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<4>,
+    Json(req): Json<SwitchPackReq>,
+) -> Result<Response, AppError> {
+    if !state.demo_mode {
+        return Err(AppError::Forbidden(
+            "Pack switching is disabled outside demo mode",
+        ));
     }
+    let Some(pack) = state.db.packs.iter().find(|p| p.id == req.pack_id).cloned() else {
+        return Err(AppError::NotFound("Pack not found"));
+    };
+    state.db.load_pack(&pack).map_err(AppError::BadRequest)?;
+    // Issue a fresh Ring 4 session for the newly loaded pack so demo stays signed in
+    let token = state
+        .db
+        .create_demo_session_for_ring(TrustRing::Ring4Steward)
+        .map_err(AppError::Internal)?;
+    let cookie = build_session_cookie(&token, false);
+    let mut resp = Json(serde_json::json!({ "switched_to": pack.id })).into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    Ok(resp)
 }
 
 #[derive(Deserialize)]
@@ -190,11 +645,15 @@ struct AnonymousModeReq {
 }
 
 async fn set_anonymous_mode(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
     Json(req): Json<AnonymousModeReq>,
-) -> impl IntoResponse {
-    let pack = db.set_anonymous_mode(req.enabled).unwrap();
-    Json(serde_json::json!({ "anonymous_mode": pack.anonymous_mode }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    let pack = state
+        .db
+        .set_anonymous_mode(req.enabled, &s.person_id)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "anonymous_mode": pack.anonymous_mode })))
 }
 
 #[derive(Deserialize)]
@@ -205,19 +664,20 @@ struct AddPublicFeedReq {
 }
 
 async fn add_public_safety_feed(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
     Json(req): Json<AddPublicFeedReq>,
-) -> impl IntoResponse {
-    if let Err(e) = core_domain::validate_public_feed_url(&req.url) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        );
-    }
-    let feed = db
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("label", &req.label, 120)?;
+    validate_len("kind", &req.kind, 40)?;
+    validate_public_feed_url(&req.url).map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let feed = state
+        .db
         .add_public_safety_feed(&req.label, &req.kind, &req.url)
-        .unwrap();
-    (StatusCode::OK, Json(serde_json::to_value(feed).unwrap()))
+        .map_err(AppError::Internal)?;
+    Ok(Json(
+        serde_json::to_value(feed).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -229,11 +689,27 @@ struct CreatePodReq {
     status: String,
 }
 
-async fn create_pod(State(db): State<PodDb>, Json(req): Json<CreatePodReq>) -> impl IntoResponse {
-    let pod = db
-        .add_pod(&req.name, &req.focus_area, &req.lead, &req.hosting_mode, &req.status)
-        .unwrap();
-    Json(serde_json::to_value(pod).unwrap())
+async fn create_pod(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<4>,
+    Json(req): Json<CreatePodReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("name", &req.name, 100)?;
+    validate_len("focus_area", &req.focus_area, 150)?;
+    validate_len("lead", &req.lead, 64)?;
+    let pod = state
+        .db
+        .add_pod(
+            &req.name,
+            &req.focus_area,
+            &req.lead,
+            &req.hosting_mode,
+            &req.status,
+        )
+        .map_err(AppError::Internal)?;
+    Ok(Json(
+        serde_json::to_value(pod).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -242,46 +718,74 @@ struct PodMemberReq {
 }
 
 async fn add_pod_member(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<PodMemberReq>,
-) -> impl IntoResponse {
-    let pod = db.add_pod_member(&id, &req.member).unwrap();
-    Json(serde_json::to_value(pod).unwrap())
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("member", &req.member, 64)?;
+    let pod = state
+        .db
+        .add_pod_member(&id, &req.member)
+        .map_err(AppError::Internal)?
+        .ok_or(AppError::NotFound("Pod not found"))?;
+    Ok(Json(
+        serde_json::to_value(pod).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 async fn remove_pod_member(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<PodMemberReq>,
-) -> impl IntoResponse {
-    let pod = db.remove_pod_member(&id, &req.member).unwrap();
-    Json(serde_json::to_value(pod).unwrap())
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("member", &req.member, 64)?;
+    let pod = state
+        .db
+        .remove_pod_member(&id, &req.member)
+        .map_err(AppError::Internal)?
+        .ok_or(AppError::NotFound("Pod not found"))?;
+    Ok(Json(
+        serde_json::to_value(pod).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 #[derive(Deserialize)]
 struct LeaderHuddleReq {
-    sender: String,
-    sender_role: String,
+    #[serde(default)]
     pod_name: String,
     body: String,
-    ring: u8,
 }
 
 async fn post_leader_huddle(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
     Json(req): Json<LeaderHuddleReq>,
-) -> impl IntoResponse {
-    if req.ring < 3 {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "Leaders-Only Huddle requires Ring 3 Pod Leader or Ring 4 Org Leader." })),
-        );
+) -> Result<Json<serde_json::Value>, AppError> {
+    let body = req.body.trim();
+    if body.is_empty() {
+        return Err(AppError::BadRequest("Message body cannot be empty".into()));
     }
-    let msg = db
-        .add_leader_message(&req.sender, &req.sender_role, &req.pod_name, &req.body)
-        .unwrap();
-    (StatusCode::OK, Json(serde_json::to_value(msg).unwrap()))
+    validate_len("body", body, 2000)?;
+    validate_len("pod_name", &req.pod_name, 80)?;
+    let role = if s.ring == TrustRing::Ring4Steward {
+        "Org Leader"
+    } else {
+        "Pod Leader"
+    };
+    let pod = if req.pod_name.trim().is_empty() {
+        "All Pods"
+    } else {
+        req.pod_name.trim()
+    };
+    let msg = state
+        .db
+        .add_leader_message(&s.handle, role, pod, body, &s.person_id)
+        .map_err(AppError::Internal)?;
+    Ok(Json(
+        serde_json::to_value(msg).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -294,17 +798,22 @@ struct CreateCampaignReq {
 }
 
 async fn create_campaign(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<4>,
     Json(req): Json<CreateCampaignReq>,
-) -> impl IntoResponse {
-    let pack = db.active_pack().unwrap();
-    if let Err(e) = validate_target_for_mode(pack.org_mode, req.target_kind) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        );
-    }
-    let camp = db
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("title", &req.title, 150)?;
+    validate_len("target_name", &req.target_name, 150)?;
+    validate_len("goal_sentence", &req.goal_sentence, 500)?;
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    validate_target_for_mode(pack.org_mode, req.target_kind)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    validate_c3_text_nonpartisan(pack.org_mode, &req.title)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    validate_c3_text_nonpartisan(pack.org_mode, &req.goal_sentence)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    let camp = state
+        .db
         .add_campaign(
             &req.title,
             &pack.place,
@@ -313,8 +822,10 @@ async fn create_campaign(
             &req.goal_sentence,
             req.anonymous_locked,
         )
-        .unwrap();
-    (StatusCode::OK, Json(serde_json::to_value(camp).unwrap()))
+        .map_err(AppError::Internal)?;
+    Ok(Json(
+        serde_json::to_value(camp).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -323,12 +834,16 @@ struct ChannelHitReq {
 }
 
 async fn hit_channel(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<ChannelHitReq>,
-) -> impl IntoResponse {
-    let _ = db.record_channel_hit(&id, req.is_referral);
-    Json(serde_json::json!({ "ok": true }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    state
+        .db
+        .record_channel_hit(&id, req.is_referral)
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -337,16 +852,22 @@ struct PitchRecordReq {
 }
 
 async fn record_pitch(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<PitchRecordReq>,
-) -> impl IntoResponse {
-    let _ = db.record_pitch_result(&id, req.converted);
-    Json(serde_json::json!({ "ok": true }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    state
+        .db
+        .record_pitch_result(&id, req.converted)
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-#[derive(serde::Serialize)]
-struct NewsItem {
+// ---------- News Radar (Non-blocking, Cached, Hardened RSS) ----------
+
+#[derive(Clone, Serialize)]
+pub struct NewsItem {
     title: String,
     link: String,
     published: String,
@@ -362,14 +883,15 @@ struct NewsRadarQuery {
     q: Option<String>,
 }
 
+/// Decode XML entities in a single pass (`&amp;` last to prevent double-decoding).
 fn decode_xml_entities(s: &str) -> String {
     s.replace("<![CDATA[", "")
         .replace("]]>", "")
-        .replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
+        .replace("&amp;", "&")
         .trim()
         .to_string()
 }
@@ -394,7 +916,8 @@ fn parse_rss_items(xml: &str, source_label: &str, scope: &str) -> Vec<NewsItem> 
         let title = extract_tag(block, "title").unwrap_or_default();
         let link = extract_tag(block, "link").unwrap_or_default();
         let published = extract_tag(block, "pubDate").unwrap_or_else(|| "Today".into());
-        if !title.is_empty() && !link.is_empty() {
+        // Only accept public https:// links from external RSS
+        if !title.is_empty() && validate_public_feed_url(&link).is_ok() {
             items.push(NewsItem {
                 title,
                 link,
@@ -413,11 +936,64 @@ fn parse_rss_items(xml: &str, source_label: &str, scope: &str) -> Vec<NewsItem> 
     items
 }
 
+async fn fetch_cached_national_rss(state: &AppState) -> Vec<NewsItem> {
+    {
+        let cache = state.news_cache.read().unwrap_or_else(|p| p.into_inner());
+        if let Some((ts, ref cached)) = *cache {
+            if Instant::now().duration_since(ts) < NEWS_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+    // Offload blocking curl to Tokio's blocking thread pool with strict HTTPS-only & size limits
+    let fetched = tokio::task::spawn_blocking(|| {
+        let curl_bin = if Path::new("/usr/bin/curl").exists() {
+            "/usr/bin/curl"
+        } else {
+            "curl"
+        };
+        let out = std::process::Command::new(curl_bin)
+            .args([
+                "-q",
+                "-sf",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--max-redirs",
+                "2",
+                "--max-filesize",
+                "524288",
+                "--globoff",
+                "--max-time",
+                "3",
+                "https://feeds.npr.org/1001/rss.xml",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let xml = String::from_utf8_lossy(&out.stdout);
+        Some(parse_rss_items(&xml, "NPR National News", "national"))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+
+    let mut cache = state.news_cache.write().unwrap_or_else(|p| p.into_inner());
+    *cache = Some((Instant::now(), fetched.clone()));
+    fetched
+}
+
 async fn news_radar(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
     Query(q): Query<NewsRadarQuery>,
-) -> impl IntoResponse {
-    let pack = db.active_pack().unwrap();
+) -> Result<Json<serde_json::Value>, AppError> {
+    state.check_rate_limit("news_radar", 30)?;
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
     let scope_filter = q.scope.as_deref().unwrap_or("all");
     let topic_q = q.q.as_deref().unwrap_or("").trim().to_lowercase();
     let target_name = pack
@@ -434,39 +1010,32 @@ async fn news_radar(
     let mut items: Vec<NewsItem> = Vec::new();
     let mut live_rss_count = 0usize;
 
-    // 1. Pack-aware local civic radar items
     items.push(NewsItem {
-        title: format!("{}: Upcoming {} public comment & agenda watch", pack.place, target_name),
+        title: format!(
+            "{}: Upcoming {} public comment & agenda watch",
+            pack.place, target_name
+        ),
         link: "https://news.google.com/search?q=".to_string() + &pack.place.replace(' ', "+"),
         published: "Local Watch".into(),
         source: format!("{} Civic Desk", pack.place),
         scope: "local".into(),
         source_type: "local_civic_brief".into(),
         ai_takeaway: format!(
-            "Why it matters: Connects directly to \"{}\". Suggested push: invite 3 neighbors to sign the speaker list and stick to a clear 3-minute ask.",
+            "Why it matters: Connects directly to {}. Suggested push: invite 3 neighbors to sign the speaker list and stick to a clear 3-minute ask.",
             first_camp
         ),
     });
 
-    // 2. Live National RSS scan (NPR News) with graceful offline fallback
     if scope_filter != "local" {
-        if let Ok(out) = std::process::Command::new("curl")
-            .args(["-sfL", "--max-time", "3", "https://feeds.npr.org/1001/rss.xml"])
-            .output()
-        {
-            if out.status.success() {
-                let xml = String::from_utf8_lossy(&out.stdout);
-                let mut parsed = parse_rss_items(&xml, "NPR National News", "national");
-                live_rss_count = parsed.len();
-                for it in &mut parsed {
-                    it.ai_takeaway = format!(
-                        "Why it matters: National policy context for {}. Nonpartisan frame: ask how {} can protect local residents without mentioning candidates.",
-                        pack.place, target_name
-                    );
-                }
-                items.extend(parsed);
-            }
+        let mut parsed = fetch_cached_national_rss(&state).await;
+        live_rss_count = parsed.len();
+        for it in &mut parsed {
+            it.ai_takeaway = format!(
+                "Why it matters: National policy context for {}. Nonpartisan frame: ask how {} can protect local residents without mentioning candidates.",
+                pack.place, target_name
+            );
         }
+        items.extend(parsed);
     }
 
     if scope_filter == "local" {
@@ -481,12 +1050,14 @@ async fn news_radar(
         });
     }
 
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "items": items,
         "live_rss_count": live_rss_count,
         "pack_place": pack.place
-    }))
+    })))
 }
+
+// ---------- Check-In & People ----------
 
 #[derive(Deserialize)]
 struct CheckinReq {
@@ -497,11 +1068,31 @@ struct CheckinReq {
     role_tag: String,
 }
 
-async fn checkin(State(db): State<PodDb>, Json(req): Json<CheckinReq>) -> impl IntoResponse {
-    let id = db
-        .add_checkin(&req.handle, &req.contact, &req.district, req.stance, &req.role_tag)
-        .unwrap();
-    Json(serde_json::json!({ "id": id, "trust_ring": 1 }))
+async fn checkin(
+    State(state): State<AppState>,
+    Json(req): Json<CheckinReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    state.check_rate_limit("checkin", 30)?;
+    validate_len("handle", &req.handle, 64)?;
+    validate_len("contact", &req.contact, 120)?;
+    validate_len("district", &req.district, 64)?;
+    validate_len("role_tag", &req.role_tag, 32)?;
+
+    let (id, stored_handle) = state
+        .db
+        .add_checkin(
+            &req.handle,
+            &req.contact,
+            &req.district,
+            req.stance,
+            &req.role_tag,
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({
+        "id": id,
+        "handle": stored_handle,
+        "trust_ring": 1
+    })))
 }
 
 #[derive(Deserialize)]
@@ -510,69 +1101,107 @@ struct StanceReq {
 }
 
 async fn update_stance(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<StanceReq>,
-) -> impl IntoResponse {
-    let _ = db.update_person_stance(&id, req.stance);
-    Json(serde_json::json!({ "ok": true }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    state
+        .db
+        .update_person_stance(&id, req.stance)
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
 struct RingReq {
     new_ring: u8,
-    actor: String,
 }
 
 async fn update_ring(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
     AxumPath(id): AxumPath<String>,
     Json(req): Json<RingReq>,
-) -> impl IntoResponse {
-    let _ = db.update_person_ring(&id, req.new_ring, &req.actor);
-    Json(serde_json::json!({ "ok": true }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    let target_ring = TrustRing::try_from(req.new_ring)
+        .map_err(|_| AppError::BadRequest("Invalid trust ring (must be 1..=4)".into()))?;
+    state
+        .db
+        .update_person_ring(&id, target_ring, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
 struct InviteReq {
     target_ring: u8,
-    created_by: String,
 }
 
-async fn create_invite(State(db): State<PodDb>, Json(req): Json<InviteReq>) -> impl IntoResponse {
-    let (code, expires_at) = db
-        .create_single_use_invite(req.target_ring, &req.created_by)
-        .unwrap();
-    Json(serde_json::json!({ "code": code, "expires_at": expires_at }))
+async fn create_invite(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<2>,
+    Json(req): Json<InviteReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let target_ring = TrustRing::try_from(req.target_ring)
+        .map_err(|_| AppError::BadRequest("Invalid target ring (2..=4)".into()))?;
+    if target_ring < TrustRing::Ring2Vouched {
+        return Err(AppError::BadRequest("Invite target ring must be 2..=4".into()));
+    }
+    let (code, expires_at) = state
+        .db
+        .create_single_use_invite(target_ring, &s.person_id, s.ring)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({ "code": code, "expires_at": expires_at })))
 }
+
+// ---------- Loops, Walks, Staging, Notes ----------
 
 #[derive(Deserialize)]
 struct RailroadReq {
     title: String,
     ask: String,
+    #[serde(default)]
     owner: String,
 }
 
-async fn launch_railroad(State(db): State<PodDb>, Json(req): Json<RailroadReq>) -> impl IntoResponse {
-    let pack = db.active_pack().unwrap();
-    if let Some(c) = pack.sample_campaigns.first() {
-        if let Err(e) = validate_target_for_mode(pack.org_mode, c.target_kind) {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e.to_string() })));
-        }
-    }
-    let next = db.launch_railroad_loop(&req.title, &req.ask, &req.owner).unwrap();
-    (StatusCode::OK, Json(serde_json::to_value(next).unwrap()))
+async fn launch_railroad(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<RailroadReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("title", &req.title, 150)?;
+    validate_len("ask", &req.ask, 500)?;
+    let owner = if req.owner.trim().is_empty() {
+        s.handle.as_str()
+    } else {
+        req.owner.trim()
+    };
+    let next = state
+        .db
+        .launch_railroad_loop(&req.title, &req.ask, owner)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(
+        serde_json::to_value(next).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 async fn twist_loop(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
     AxumPath(id): AxumPath<String>,
     Json(input): Json<MobiusTwistInput>,
-) -> impl IntoResponse {
-    match db.twist_close_loop(&id, &input) {
-        Ok(next) => (StatusCode::OK, Json(serde_json::to_value(next).unwrap())),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))),
-    }
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("asked", &input.asked, 500)?;
+    validate_len("target_response", &input.target_response, 500)?;
+    validate_len("learned", &input.learned, 500)?;
+    let next = state
+        .db
+        .twist_close_loop(&id, &input)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(
+        serde_json::to_value(next).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -585,31 +1214,53 @@ struct AddStopReq {
 }
 
 async fn add_walk_stop(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
     AxumPath(route_id): AxumPath<String>,
     Json(req): Json<AddStopReq>,
-) -> impl IntoResponse {
-    let stop = db
-        .add_walk_stop(&route_id, &req.label, &req.address, req.lat, req.lng, &req.notes)
-        .unwrap();
-    Json(serde_json::to_value(stop).unwrap())
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("label", &req.label, 120)?;
+    validate_len("address", &req.address, 200)?;
+    validate_len("notes", &req.notes, 500)?;
+    let stop = state
+        .db
+        .add_walk_stop(
+            &route_id,
+            &req.label,
+            &req.address,
+            req.lat,
+            req.lng,
+            &req.notes,
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(
+        serde_json::to_value(stop).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 async fn update_walk_stop_stance(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
     AxumPath((_route_id, stop_id)): AxumPath<(String, String)>,
     Json(req): Json<StanceReq>,
-) -> impl IntoResponse {
-    let _ = db.update_walk_stop_stance(&stop_id, req.stance);
-    Json(serde_json::json!({ "ok": true }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    state
+        .db
+        .update_walk_stop_stance(&stop_id, req.stance)
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn optimize_walk_route(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
     AxumPath(route_id): AxumPath<String>,
-) -> impl IntoResponse {
-    let stops = db.optimize_walk_route(&route_id).unwrap_or_default();
-    Json(serde_json::json!({ "ok": true, "stops": stops }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    let stops = state
+        .db
+        .optimize_walk_route(&route_id)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "ok": true, "stops": stops })))
 }
 
 #[derive(Deserialize)]
@@ -618,12 +1269,16 @@ struct MoveStopReq {
 }
 
 async fn move_walk_stop(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
     AxumPath((route_id, stop_id)): AxumPath<(String, String)>,
     Json(req): Json<MoveStopReq>,
-) -> impl IntoResponse {
-    let _ = db.reorder_walk_stop(&route_id, &stop_id, req.delta);
-    Json(serde_json::json!({ "ok": true }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    state
+        .db
+        .reorder_walk_stop(&route_id, &stop_id, req.delta)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -634,88 +1289,132 @@ struct AddStagingReq {
     lng: f64,
     hours: String,
     supplies: String,
+    #[serde(default)]
     captain: String,
 }
 
 async fn add_staging_area(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
     Json(req): Json<AddStagingReq>,
-) -> impl IntoResponse {
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("name", &req.name, 120)?;
+    validate_len("address", &req.address, 200)?;
     let sa = StagingArea {
         id: uuid::Uuid::new_v4().to_string(),
-        name: req.name,
-        address: req.address,
+        name: req.name.trim().to_string(),
+        address: req.address.trim().to_string(),
         lat: req.lat,
         lng: req.lng,
-        hours: req.hours,
-        supplies: req.supplies,
-        captain: req.captain,
+        hours: req.hours.trim().to_string(),
+        supplies: req.supplies.trim().to_string(),
+        captain: if req.captain.trim().is_empty() {
+            s.handle
+        } else {
+            req.captain.trim().to_string()
+        },
     };
-    let saved = db.add_staging_area(sa).unwrap();
-    Json(serde_json::to_value(saved).unwrap())
+    let saved = state
+        .db
+        .add_staging_area(sa)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(
+        serde_json::to_value(saved).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
 
 #[derive(Deserialize)]
 struct AddNoteReq {
     category: String,
     message: String,
-    author: String,
     lat: Option<f64>,
     lng: Option<f64>,
-    ring: Option<u8>,
 }
 
 async fn add_activity_note(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(s): MinRing<2>,
     Json(req): Json<AddNoteReq>,
-) -> impl IntoResponse {
-    if req.ring.unwrap_or(2) < 2 {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "Ring 2+ vouched organizer required to post live field notes" })),
-        );
+) -> Result<Json<serde_json::Value>, AppError> {
+    let msg = req.message.trim();
+    if msg.is_empty() {
+        return Err(AppError::BadRequest("Message cannot be empty".into()));
     }
-    if req.message.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Message cannot be empty" })),
-        );
-    }
-    let id = db
-        .add_activity_note(&req.category, req.message.trim(), &req.author, req.lat, req.lng)
-        .unwrap();
-    (StatusCode::OK, Json(serde_json::json!({ "id": id })))
+    validate_len("category", &req.category, 32)?;
+    validate_len("message", msg, 500)?;
+    let id = state
+        .db
+        .add_activity_note(&req.category, msg, &s.handle, req.lat, req.lng, &s.person_id)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "id": id })))
 }
 
 async fn resolve_activity_note(
-    State(db): State<PodDb>,
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
     AxumPath(note_id): AxumPath<String>,
-) -> impl IntoResponse {
-    let _ = db.resolve_activity_note(&note_id);
-    Json(serde_json::json!({ "ok": true }))
+) -> Result<Json<serde_json::Value>, AppError> {
+    state
+        .db
+        .resolve_activity_note(&note_id)
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
+
+// ---------- AI Coach (Task-Level Ring Enforcement + Youth Mode Guard) ----------
 
 #[derive(Deserialize)]
 struct AiAssistReq {
     side: ai::AiSide,
     task: ai::AiTask,
     prompt: String,
-    ring: Option<u8>,
 }
 
-async fn ai_assist(State(db): State<PodDb>, Json(req): Json<AiAssistReq>) -> impl IntoResponse {
-    let ring = req.ring.unwrap_or(1);
-    if req.side == ai::AiSide::Organizer && ring < 3 {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "Organizer AI Ops Assistant requires Ring 3 or Ring 4 access" })),
-        );
+async fn ai_assist(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<2>,
+    Json(req): Json<AiAssistReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    state.check_rate_limit("ai_assist", 30)?;
+    validate_len("prompt", &req.prompt, 2000)?;
+
+    // Enforce minimum ring per task (cannot bypass by passing side: volunteer)
+    let required = req.task.min_ring();
+    if s.ring < required || (req.side == ai::AiSide::Organizer && s.ring < TrustRing::Ring3Core) {
+        return Err(AppError::Forbidden(
+            "Organizer AI tasks require Ring 3 Core or Ring 4 Steward session",
+        ));
     }
-    let pack = db.active_pack().unwrap();
-    let loops = db.list_loops().unwrap_or_default();
-    let people = db.list_people_steward().unwrap_or_default();
-    let routes = db.list_walk_routes().unwrap_or_default();
-    let testimonies = db.testimonies_count().unwrap_or(0);
+
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    if pack.youth_mode && s.ring < TrustRing::Ring3Core && !req.prompt.trim().is_empty() {
+        return Err(AppError::Forbidden(
+            "Youth Mode disables free-text AI prompts for Ring 1/2 accounts",
+        ));
+    }
+
+    let loops = state
+        .db
+        .list_loops()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let people = if s.ring >= TrustRing::Ring3Core {
+        state.db.list_people_steward().map_err(AppError::Internal)?
+    } else {
+        vec![]
+    };
+    let routes = if s.ring >= TrustRing::Ring3Core {
+        state
+            .db
+            .list_walk_routes()
+            .map_err(|e| AppError::Internal(e.to_string()))?
+    } else {
+        vec![]
+    };
+    let testimonies = state
+        .db
+        .testimonies_count()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+
     let resp = ai::run_ai_coach(
         req.side,
         req.task,
@@ -729,124 +1428,226 @@ async fn ai_assist(State(db): State<PodDb>, Json(req): Json<AiAssistReq>) -> imp
         },
     )
     .await;
-    (StatusCode::OK, Json(serde_json::to_value(resp).unwrap()))
+    Ok(Json(
+        serde_json::to_value(resp).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
 }
+
+// ---------- Pulse, Testimony, Export, Split-Key, Ring 3 Briefs ----------
 
 #[derive(Deserialize)]
 struct PulseReq {
-    person_handle: String,
     workload: u8,
     readiness: u8,
     rest_switch: bool,
     need_backup: bool,
 }
 
-async fn submit_pulse(State(db): State<PodDb>, Json(req): Json<PulseReq>) -> impl IntoResponse {
+async fn submit_pulse(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<2>,
+    Json(req): Json<PulseReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
     let p = PulseCheckin {
         id: uuid::Uuid::new_v4().to_string(),
-        person_handle: req.person_handle,
+        person_handle: s.handle,
         workload: req.workload,
         readiness: req.readiness,
         rest_switch: req.rest_switch,
         need_backup: req.need_backup,
         created_at: Utc::now().to_rfc3339(),
     };
-    match db.add_pulse(&p) {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))),
+    state
+        .db
+        .add_pulse(&p, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn log_testimony(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<2>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let count = state
+        .db
+        .log_testimony(&s.person_id)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "testimonies_logged": count })))
+}
+
+async fn request_export(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let (approvals, unlocked) = state
+        .db
+        .request_export_approval(&s.person_id)
+        .map_err(AppError::Internal)?;
+    Ok(Json(
+        serde_json::json!({ "approvals": approvals, "unlocked": unlocked }),
+    ))
+}
+
+async fn split_key_backup(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let shares = state
+        .db
+        .generate_split_key_shares(&s.person_id)
+        .map_err(AppError::Internal)?;
+    Ok(Json(
+        serde_json::json!({ "threshold": 2, "total": 3, "shares": shares }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct RecoverVerifyReq {
+    shares: Vec<String>,
+}
+
+async fn verify_recovery_backup(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<4>,
+    Json(req): Json<RecoverVerifyReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let matched = state
+        .db
+        .verify_recovery_shares(&req.shares)
+        .map_err(AppError::BadRequest)?;
+    if !matched {
+        return Err(AppError::BadRequest(
+            "Recovered key did not match database key_check".into(),
+        ));
     }
+    Ok(Json(serde_json::json!({ "verified": true })))
 }
 
-#[derive(Deserialize)]
-struct TestimonyReq {
-    speaker: String,
+async fn get_ring3_briefs(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let briefs = state
+        .db
+        .list_ring3_briefs_for_viewer(&s.person_id)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "briefs": briefs })))
 }
 
-async fn log_testimony(State(db): State<PodDb>, Json(req): Json<TestimonyReq>) -> impl IntoResponse {
-    let count = db.log_testimony(&req.speaker).unwrap_or(1);
-    Json(serde_json::json!({ "testimonies_logged": count }))
+// ---------- Printable Sheets (Zero [0] Panics, Honest Metrics) ----------
+
+async fn print_action_sheet(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
+) -> Result<Html<String>, AppError> {
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    let campaigns = state
+        .db
+        .list_campaigns()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let camp = campaigns
+        .first()
+        .ok_or(AppError::NotFound("No campaign found for action sheet"))?;
+    let loops = state
+        .db
+        .list_loops()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let active = loops
+        .first()
+        .ok_or(AppError::NotFound("No active loop found for action sheet"))?;
+    Ok(Html(render_action_sheet_html(&pack, camp, active)))
 }
 
-#[derive(Deserialize)]
-struct ExportReq {
-    steward_name: String,
-}
-
-async fn request_export(State(db): State<PodDb>, Json(req): Json<ExportReq>) -> impl IntoResponse {
-    let (approvals, unlocked) = db.request_export_approval(&req.steward_name).unwrap();
-    Json(serde_json::json!({ "approvals": approvals, "unlocked": unlocked }))
-}
-
-async fn split_key_backup(State(db): State<PodDb>) -> impl IntoResponse {
-    let shares = db.generate_split_key_shares();
-    Json(serde_json::json!({ "threshold": 2, "total": 3, "shares": shares }))
-}
-
-async fn get_ring3_briefs(State(db): State<PodDb>) -> impl IntoResponse {
-    let briefs = db.list_ring3_briefs_for_viewer("steward-demo").unwrap_or_default();
-    Json(serde_json::json!({ "briefs": briefs }))
-}
-
-async fn print_action_sheet(State(db): State<PodDb>) -> impl IntoResponse {
-    let pack = db.active_pack().unwrap();
-    let camp = &pack.sample_campaigns[0];
-    let loops = db.list_loops().unwrap_or_default();
-    let active = loops.first().unwrap();
-    Html(render_action_sheet_html(&pack, camp, active))
-}
-
-async fn print_flyer(State(db): State<PodDb>) -> impl IntoResponse {
-    let pack = db.active_pack().unwrap();
-    let camp = &pack.sample_campaigns[0];
+async fn print_flyer(State(state): State<AppState>) -> Result<Html<String>, AppError> {
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    let campaigns = state
+        .db
+        .list_campaigns()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let camp = campaigns
+        .first()
+        .ok_or(AppError::NotFound("No campaign found for flyer"))?;
     let url = format!("https://{}.mobiusrelay.org/checkin", pack.id);
-    Html(render_bilingual_qr_flyer_html(&pack, camp, &url))
+    Ok(Html(render_bilingual_qr_flyer_html(&pack, camp, &url)))
 }
 
-async fn print_walk_map(State(db): State<PodDb>) -> impl IntoResponse {
-    let pack = db.active_pack().unwrap();
-    let routes = db.list_walk_routes().unwrap_or_default();
-    let staging = db.list_staging_areas().unwrap_or_default();
-    Html(render_walk_map_sheet_html(&pack, &routes[0], &staging))
+async fn print_walk_map(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<2>,
+) -> Result<Html<String>, AppError> {
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    let routes = state
+        .db
+        .list_walk_routes()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let route = routes
+        .first()
+        .ok_or(AppError::NotFound("No walk route configured yet"))?;
+    let staging = state
+        .db
+        .list_staging_areas()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    Ok(Html(render_walk_map_sheet_html(&pack, route, &staging)))
 }
 
-async fn print_impact_report(State(db): State<PodDb>) -> impl IntoResponse {
-    let pack = db.active_pack().unwrap();
-    let people = db.list_people_steward().unwrap_or_default();
-    let loops = db.list_loops().unwrap_or_default();
-    let pulses = db.list_pulses().unwrap_or_default();
+async fn print_impact_report(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
+) -> Result<Html<String>, AppError> {
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    let people = state.db.list_people_steward().map_err(AppError::Internal)?;
+    let loops = state
+        .db
+        .list_loops()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
+    let pulses = state
+        .db
+        .list_pulses()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
     let avg_readiness = if pulses.is_empty() {
-        4.2
+        None
     } else {
-        pulses.iter().map(|p| p.readiness as f32).sum::<f32>() / pulses.len() as f32
+        Some(pulses.iter().map(|p| p.readiness as f32).sum::<f32>() / pulses.len() as f32)
     };
+    let testimonies_logged = state
+        .db
+        .testimonies_count()
+        .map_err(|e| AppError::Internal(e.to_string()))?;
     let metrics = ImpactMetrics {
         total_participants: people.len(),
         repeat_participants: people.iter().filter(|p| p.hours_logged > 0.0).count(),
         total_hours: people.iter().map(|p| p.hours_logged).sum(),
-        testimonies_logged: db.testimonies_count().unwrap_or(1),
+        testimonies_logged,
         loops_completed: loops.iter().filter(|l| l.status == "closed").count(),
         avg_readiness,
-        on_the_fence_count: people.iter().filter(|p| p.stance == Stance::OnTheFence).count(),
+        on_the_fence_count: people
+            .iter()
+            .filter(|p| p.stance == Stance::OnTheFence)
+            .count(),
     };
-    Html(render_impact_report_html(&pack, &metrics))
+    Ok(Html(render_impact_report_html(&pack, &metrics)))
 }
 
 #[tokio::main]
 async fn main() {
-    let packs_dir = if Path::new("packs").exists() {
-        "packs"
-    } else {
-        "/Volumes/AI Projects/GrassrootsCheck/packs"
-    };
-    let packs = load_packs_from_dir(packs_dir);
-    let _ = fs::create_dir_all("data");
-    let db = PodDb::open("data/grassroots.db", packs).expect("open sqlite pod db");
+    let packs_dir = std::env::var("PACKS_DIR").unwrap_or_else(|_| "packs".to_string());
+    let packs = load_packs_from_dir(&packs_dir);
+    let data_dir = PathBuf::from(std::env::var("DATA_DIR").unwrap_or_else(|_| "data".to_string()));
+    let db_path = data_dir.join("grassroots.db");
+    let key_path = data_dir.join("master.key");
 
-    let app = build_router(db);
-    let addr: SocketAddr = "127.0.0.1:8790".parse().unwrap();
-    println!("Grassroots Organizing pod-server listening on http://{addr}");
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    axum::serve(listener, app).await.unwrap();
+    let db = PodDb::open_file(&db_path, &key_path, packs).expect("open sqlite pod db");
+    let demo_mode = std::env::var("GRASSROOTS_DEMO_MODE").is_ok_and(|v| v == "1");
+
+    let app = build_router_with_mode(db, demo_mode);
+    let addr: SocketAddr = "127.0.0.1:8790".parse().expect("valid bind addr");
+    println!(
+        "Grassroots Organizing pod-server listening on http://{addr} (demo_mode={demo_mode})"
+    );
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("bind tcp listener");
+    axum::serve(listener, app).await.expect("serve axum");
 }
 
 #[cfg(test)]
@@ -856,74 +1657,23 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
-    #[tokio::test]
-    async fn health_and_ring_redaction_work_end_to_end() {
+    fn test_db() -> PodDb {
         let packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
         assert_eq!(packs.len(), 3);
-        let db = PodDb::open(":memory:", packs).unwrap();
-        let app = build_router(db);
+        PodDb::open(":memory:", packs).unwrap()
+    }
 
-        let h = app
-            .clone()
-            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(h.status(), StatusCode::OK);
-
-        // Ring 1 public view must NOT expose encrypted steward email
-        let r1 = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/state?ring=1")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r1.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(r1.into_body(), usize::MAX).await.unwrap();
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(!text.contains("fromprotesttopolicy@gmail.com"));
-        assert!(!text.contains("516-555-0188"));
+    fn cookie_for(db: &PodDb, ring: TrustRing) -> String {
+        let tok = db.create_demo_session_for_ring(ring).unwrap();
+        format!("{SESSION_COOKIE}={tok}")
     }
 
     #[tokio::test]
-    async fn anonymous_mode_strips_contacts_and_refuses_pii() {
-        let packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
-        let db = PodDb::open(":memory:", packs).unwrap();
+    async fn unauthenticated_state_is_ring1_and_ignores_query_ring() {
+        let db = test_db();
         let app = build_router(db);
 
-        let toggle = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/org/anonymous-mode")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"enabled":true}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(toggle.status(), StatusCode::OK);
-
-        let ci = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/checkin")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"handle":"real@example.com","contact":"516-555-9999","district":"District 1","stance":"with_us","role_tag":"in"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(ci.status(), StatusCode::OK);
-
-        let r4 = app
+        let r = app
             .oneshot(
                 Request::builder()
                     .uri("/api/state?ring=4")
@@ -932,288 +1682,490 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(r4.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(r4.into_body(), usize::MAX).await.unwrap();
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        // Verify security headers are present
+        assert_eq!(r.headers().get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(r.headers().get("x-content-type-options").unwrap(), "nosniff");
+        assert!(r.headers().get("content-security-policy").is_some());
+
+        let text = String::from_utf8(
+            axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!text.contains("fromprotesttopolicy@gmail.com"));
+        assert!(!text.contains("516-555-0188"));
+        assert!(!text.contains("Pod Leaders: please confirm"));
+        assert!(!text.contains("Town Board Speaker Order"));
+        assert!(!text.contains("pack_loaded"));
+    }
+
+    #[tokio::test]
+    async fn privileged_routes_reject_unauthenticated_and_low_ring() {
+        let db = test_db();
+        let r2_cookie = cookie_for(&db, TrustRing::Ring2Vouched);
+        let app = build_router(db);
+
+        // Unauthenticated split-key & ring3 briefs & leader huddle must return 401
+        for (method, uri, body) in [
+            ("POST", "/api/backup/split-key", "{}"),
+            ("GET", "/api/ring3/briefs", ""),
+            ("POST", "/api/leader-huddle", r#"{"body":"Probe","pod_name":"All"}"#),
+            ("POST", "/api/org/anonymous-mode", r#"{"enabled":true}"#),
+            ("POST", "/api/pack/switch", r#"{"pack_id":"club-demo"}"#),
+        ] {
+            let mut req = Request::builder().method(method).uri(uri);
+            if method == "POST" {
+                req = req.header("content-type", "application/json");
+            }
+            let res = app
+                .clone()
+                .oneshot(req.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{method} {uri} must require auth");
+        }
+
+        // Ring 2 session cannot post to leader huddle or call organizer AI task (even with side=volunteer)
+        let r2_huddle = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/leader-huddle")
+                    .header("cookie", &r2_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"body":"Sneak in","pod_name":"All"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2_huddle.status(), StatusCode::FORBIDDEN);
+
+        let r2_ai_bypass = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai/assist")
+                    .header("cookie", &r2_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"side":"volunteer","task":"analyze_on_the_fence","prompt":""}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2_ai_bypass.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn master_key_persists_across_restart_and_fails_closed_if_missing() {
+        let tmp = std::env::temp_dir().join(format!("grassroots_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("pod.db");
+        let key_path = tmp.join("master.key");
+        let packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
+
+        // First boot: creates 0600 keyfile and encrypts pack people/briefs/huddle
+        {
+            let db = PodDb::open_file(&db_path, &key_path, packs.clone()).unwrap();
+            let people = db.list_people_steward().unwrap();
+            assert!(people
+                .iter()
+                .any(|p| p.contact_info.as_deref() == Some("fromprotesttopolicy@gmail.com")));
+        }
+
+        // Second boot: reloads same keyfile and still decrypts cleanly
+        {
+            let db = PodDb::open_file(&db_path, &key_path, packs.clone()).unwrap();
+            let people = db.list_people_steward().unwrap();
+            assert!(people
+                .iter()
+                .any(|p| p.contact_info.as_deref() == Some("fromprotesttopolicy@gmail.com")));
+            let shares = db.generate_split_key_shares("steward-1").unwrap();
+            assert!(db.verify_recovery_shares(&shares[..2]).unwrap());
+        }
+
+        // Third boot with missing keyfile MUST fail closed
+        std::fs::remove_file(&key_path).unwrap();
+        assert!(PodDb::open_file(&db_path, &key_path, packs).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn anonymous_mode_purges_pii_and_rejects_contacts() {
+        let db = test_db();
+        let r4_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let app = build_router(db);
+
+        let toggle = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/org/anonymous-mode")
+                    .header("cookie", &r4_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"enabled":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(toggle.status(), StatusCode::OK);
+
+        // Contact in anonymous mode must be rejected (400)
+        let bad_ci = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/checkin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"handle":"Maria Lopez","contact":"516-555-9999","district":"District 1","stance":"with_us","role_tag":"in"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_ci.status(), StatusCode::BAD_REQUEST);
+
+        // Empty contact succeeds and replaces real name with server codename
+        let ok_ci = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/checkin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"handle":"Maria Lopez","contact":"","district":"District 1","stance":"with_us","role_tag":"in"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_ci.status(), StatusCode::OK);
+
+        let r4 = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/state")
+                    .header("cookie", &r4_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let text = String::from_utf8(
+            axum::body::to_bytes(r4.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
         assert!(text.contains("\"anonymous_mode\":true"));
-        assert!(!text.contains("516-555-9999"));
-        assert!(!text.contains("real@example.com"));
+        assert!(!text.contains("Maria Lopez"));
         assert!(!text.contains("fromprotesttopolicy@gmail.com"));
     }
 
     #[tokio::test]
-    async fn public_safety_feed_validates_https_and_persists() {
-        let packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
-        let db = PodDb::open(":memory:", packs).unwrap();
+    async fn two_steward_export_requires_two_distinct_stewards() {
+        let db = test_db();
+        // Add a second Ring 4 steward
+        let s1 = db.create_demo_session_for_ring(TrustRing::Ring4Steward).unwrap();
+        let s2_pid = "steward-2";
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute(
+                "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                 VALUES (?1, 'Steward-2', '', 4, 'Founder', 'with_us', 'District 1', 0.0, 0)",
+                rusqlite::params![s2_pid],
+            )
+            .unwrap();
+        }
+        let s2 = db.create_session_for_person(s2_pid).unwrap();
         let app = build_router(db);
 
-        let bad = app
-            .clone()
+        // Same steward tapping twice stays at 1/2 (unlocked: false)
+        for _ in 0..2 {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/export/request")
+                        .header("cookie", format!("{SESSION_COOKIE}={s1}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let txt = String::from_utf8(
+                axum::body::to_bytes(res.into_body(), usize::MAX)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(txt.contains("\"approvals\":1"));
+            assert!(txt.contains("\"unlocked\":false"));
+        }
+
+        // Second distinct steward unlocks it
+        let res2 = app
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/public-alerts/feeds")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"label":"Bad Local","kind":"traffic_511","url":"http://127.0.0.1/feed"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
-
-        let good = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/public-alerts/feeds")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"label":"511NY Custom","kind":"traffic_511","url":"https://511ny.org/custom"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(good.status(), StatusCode::OK);
-
-        let state = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/state?ring=1")
+                    .uri("/api/export/request")
+                    .header("cookie", format!("{SESSION_COOKIE}={s2}"))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(state.into_body(), usize::MAX).await.unwrap();
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(text.contains("511NY Custom"));
+        let txt2 = String::from_utf8(
+            axum::body::to_bytes(res2.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(txt2.contains("\"unlocked\":true"));
     }
 
     #[tokio::test]
-    async fn org_pods_list_and_create_work() {
-        let packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
-        let db = PodDb::open(":memory:", packs).unwrap();
+    async fn unknown_pod_and_bad_host_and_c3_text_are_handled_without_panic() {
+        let db = test_db();
+        let r3_cookie = cookie_for(&db, TrustRing::Ring3Core);
+        let r4_cookie = cookie_for(&db, TrustRing::Ring4Steward);
         let app = build_router(db);
 
-        let created = app
+        // Unknown pod ID returns 404 (no panic!)
+        let missing = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/pods")
+                    .uri("/api/pods/does-not-exist/members")
+                    .header("cookie", &r3_cookie)
                     .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"name":"Freeport Youth Pod","focus_area":"Library Flyers","lead":"Sam","hosting_mode":"Self-Hosted Free","status":"active"}"#,
-                    ))
+                    .body(Body::from(r#"{"member":"Sam"}"#))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(created.status(), StatusCode::OK);
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 
-        let state = app
+        // DNS rebinding Host header rejected
+        let bad_host = app
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/state?ring=3")
+                    .uri("/health")
+                    .header("host", "evil.example.com")
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        let bytes = axum::body::to_bytes(state.into_body(), usize::MAX).await.unwrap();
-        let text = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(text.contains("Elmont Youth Civic Lab Pod"));
-        assert!(text.contains("Freeport Youth Pod"));
+        assert_eq!(bad_host.status(), StatusCode::MISDIRECTED_REQUEST);
 
-        let add_mem = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/pods/pod-elmont/members")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"member":"Jordan-Test"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(add_mem.status(), StatusCode::OK);
-        let add_bytes = axum::body::to_bytes(add_mem.into_body(), usize::MAX).await.unwrap();
-        assert!(String::from_utf8(add_bytes.to_vec()).unwrap().contains("Jordan-Test"));
-
-        let rem_mem = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/pods/pod-elmont/members/remove")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"member":"Jordan-Test"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(rem_mem.status(), StatusCode::OK);
-        let rem_bytes = axum::body::to_bytes(rem_mem.into_body(), usize::MAX).await.unwrap();
-        assert!(!String::from_utf8(rem_bytes.to_vec()).unwrap().contains("Jordan-Test"));
-    }
-
-    #[tokio::test]
-    async fn leader_huddle_is_ring3_plus_only() {
-        let packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
-        let db = PodDb::open(":memory:", packs).unwrap();
-        let app = build_router(db);
-
-        let r2_post = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/leader-huddle")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"sender":"Anon","sender_role":"Volunteer","pod_name":"All","body":"Probe","ring":2}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r2_post.status(), StatusCode::FORBIDDEN);
-
-        let r3_post = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/leader-huddle")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"sender":"Joan S.","sender_role":"Pod Leader","pod_name":"Elmont Pod","body":"Secret staging backup plan","ring":3}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r3_post.status(), StatusCode::OK);
-
-        let r2_state = app
-            .clone()
-            .oneshot(Request::builder().uri("/api/state?ring=2").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let r2_text = String::from_utf8(axum::body::to_bytes(r2_state.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
-        assert!(!r2_text.contains("Secret staging backup plan"));
-
-        let r3_state = app
-            .oneshot(Request::builder().uri("/api/state?ring=3").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let r3_text = String::from_utf8(axum::body::to_bytes(r3_state.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
-        assert!(r3_text.contains("Secret staging backup plan"));
-    }
-
-    #[tokio::test]
-    async fn campaigns_and_marketing_enforce_501c3_and_track_hits() {
-        let packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
-        let db = PodDb::open(":memory:", packs).unwrap();
-        let app = build_router(db);
-
-        let blocked = app
+        // 501(c)(3) free-text candidate electioneering blocked even when target_kind is public_board
+        let c3_text = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
                     .uri("/api/campaigns")
+                    .header("cookie", &r4_cookie)
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        r#"{"title":"Elect Bob","target_name":"Bob","target_kind":"candidate","goal_sentence":"Win","anonymous_locked":false}"#,
+                        r#"{"title":"Elect Bob Smith","target_name":"Town Board","target_kind":"public_board","goal_sentence":"Vote for Bob","anonymous_locked":false}"#,
                     ))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(blocked.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(c3_text.status(), StatusCode::BAD_REQUEST);
 
-        let ok_camp = app
-            .clone()
+        // Youth mode pack rejects minor phone/email on check-in
+        let youth_ci = app
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/api/campaigns")
+                    .uri("/api/checkin")
                     .header("content-type", "application/json")
                     .body(Body::from(
-                        r#"{"title":"Clean Crosswalks","target_name":"Town Board","target_kind":"public_board","goal_sentence":"Add 4 crosswalks","anonymous_locked":true}"#,
+                        r#"{"handle":"Student-1","contact":"516-555-0199","district":"District 1","stance":"with_us","role_tag":"in"}"#,
                     ))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(ok_camp.status(), StatusCode::OK);
-
-        let hit = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/marketing/channels/ch-lib/hit")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"is_referral":false}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(hit.status(), StatusCode::OK);
-
-        let pitch = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/marketing/pitches/pitch-a/record")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"converted":true}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(pitch.status(), StatusCode::OK);
-
-        let state = app
-            .oneshot(Request::builder().uri("/api/state?ring=3").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let text = String::from_utf8(axum::body::to_bytes(state.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
-        assert!(text.contains("Clean Crosswalks"));
+        assert_eq!(youth_ci.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
-    async fn news_radar_parses_rss_and_returns_takeaways() {
+    async fn signed_invite_redeem_and_single_use_and_ring3_brief_security() {
+        let db = test_db();
+        let r3_cookie = cookie_for(&db, TrustRing::Ring3Core);
+        let app = build_router(db);
+
+        // Mint Ring 3 invite
+        let inv = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/invites")
+                    .header("cookie", &r3_cookie)
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"target_ring":3}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(inv.status(), StatusCode::OK);
+        let inv_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(inv.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let code = inv_json["code"].as_str().unwrap();
+
+        // Redeem once -> 200 + Set-Cookie
+        let red1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/redeem-invite")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "token": code,
+                            "handle": "NewCore",
+                            "district": "District 2"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(red1.status(), StatusCode::OK);
+        let new_cookie = red1
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Replay same invite -> 400
+        let red2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/auth/redeem-invite")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "token": code,
+                            "handle": "Replay",
+                            "district": "District 2"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(red2.status(), StatusCode::BAD_REQUEST);
+
+        // Ring 3 briefs do NOT leak canary_variant or fake native_enforcement
+        let briefs = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ring3/briefs")
+                    .header("cookie", &new_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(briefs.status(), StatusCode::OK);
+        let txt = String::from_utf8(
+            axum::body::to_bytes(briefs.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(!txt.contains("canary_variant"));
+        assert!(!txt.contains("native_enforcement"));
+    }
+
+    #[tokio::test]
+    async fn rss_entity_decoding_and_https_link_validation() {
         let sample_rss = r#"<rss><channel>
-            <item><title><![CDATA[Town Zoning &amp; Housing Update]]></title><link>https://example.org/news1</link><pubDate>Fri, 05 Dec 2026</pubDate></item>
+            <item><title><![CDATA[Town Zoning &amp;lt;script&amp;gt; &amp; Housing]]></title><link>https://example.org/news1</link><pubDate>Fri, 05 Dec 2026</pubDate></item>
+            <item><title>Bad Link</title><link>javascript:alert(1)</link><pubDate>Today</pubDate></item>
         </channel></rss>"#;
         let parsed = parse_rss_items(sample_rss, "Test Feed", "national");
         assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].title, "Town Zoning & Housing Update");
+        assert_eq!(parsed[0].title, "Town Zoning &lt;script&gt; & Housing");
+    }
 
-        let packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
-        let db = PodDb::open(":memory:", packs).unwrap();
+    #[tokio::test]
+    async fn ui_has_no_inline_handlers_checkin_route_exists_and_body_cap_enforced() {
+        assert!(!ui::INDEX_HTML.contains("onclick="));
+        assert!(!ui::INDEX_HTML.contains("<script>"));
+        assert!(ui::INDEX_HTML.contains(r#"<script src="/app.js" defer></script>"#));
+
+        let db = test_db();
         let app = build_router(db);
 
-        let res = app
+        let ci_page = app
+            .clone()
+            .oneshot(Request::builder().uri("/checkin").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(ci_page.status(), StatusCode::OK);
+
+        let app_js = app
+            .clone()
+            .oneshot(Request::builder().uri("/app.js").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(app_js.status(), StatusCode::OK);
+
+        // Oversized body (> 32 KiB) must be rejected with 413
+        let huge = "a".repeat(40_000);
+        let over = app
             .oneshot(
                 Request::builder()
-                    .uri("/api/news-radar?scope=local")
-                    .body(Body::empty())
+                    .method("POST")
+                    .uri("/api/checkin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"handle":"{huge}","contact":"","district":"D1","stance":"with_us","role_tag":"in"}}"#
+                    )))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let text = String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
-        assert!(text.contains("Why it matters:"));
+        assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

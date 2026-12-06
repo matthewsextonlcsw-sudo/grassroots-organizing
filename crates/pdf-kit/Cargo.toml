@@ -6,4 +6,5 @@ license.workspace = true
 
 [dependencies]
 core-domain = { path = "../core-domain" }
+qrcode = { workspace = true }
 sha2 = { workspace = true }

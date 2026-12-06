@@ -1,14 +1,32 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine as _};
 use chrono::{Duration, Utc};
 use core_domain::{
-    close_loop_and_spawn_next, optimize_walk_stops, CampaignSeed, EvidenceStage, LocalPack,
+    close_loop_and_spawn_next, generate_anonymous_codename, optimize_walk_stops,
+    validate_c3_text_nonpartisan, validate_target_for_mode, CampaignSeed, EvidenceStage, LocalPack,
     LoopRhythm, MobiusLoop, MobiusTwistInput, OrgPod, PersonStewardView, PublicSafetyFeed,
     PulseCheckin, Ring3Brief, StagingArea, Stance, TargetKind, TrustRing, WalkRoute, WalkStop,
 };
-use crypto_vault::{decrypt_field, encrypt_field, generate_master_key, split_master_key_2_of_3};
-use rusqlite::{params, Connection};
+use crypto_vault::{
+    canary_variant_index, decrypt_field_aad, encrypt_field_aad, generate_master_key,
+    load_or_create_master_key, recover_master_key, sign_token, split_master_key_2_of_3,
+    verify_token,
+};
+use rand::{rngs::OsRng, RngCore};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone)]
+pub struct AuthSession {
+    pub session_id: String,
+    pub person_id: String,
+    pub handle: String,
+    pub ring: TrustRing,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeaderMessage {
@@ -41,45 +59,193 @@ pub struct AbPitch {
 #[derive(Clone)]
 pub struct PodDb {
     pub conn: Arc<Mutex<Connection>>,
-    pub master_key: [u8; 32],
+    master_key: Arc<Zeroizing<[u8; 32]>>,
     pub packs: Vec<LocalPack>,
 }
 
+fn sha256_bytes(input: &str) -> Vec<u8> {
+    Sha256::digest(input.as_bytes()).to_vec()
+}
+
+fn random_token_b64() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    B64URL.encode(bytes)
+}
+
+fn random_u64() -> u64 {
+    let mut b = [0u8; 8];
+    OsRng.fill_bytes(&mut b);
+    u64::from_le_bytes(b)
+}
+
+fn sanitize_pack_for_storage(pack: &LocalPack) -> LocalPack {
+    let mut clean = pack.clone();
+    // Never duplicate plaintext contacts, briefs, or pod member lists into org_state.pack_json
+    clean.sample_people.clear();
+    clean.sample_briefs.clear();
+    for pod in &mut clean.pods {
+        pod.members.clear();
+    }
+    clean
+}
+
 impl PodDb {
-    /// Open SQLite database (or `:memory:` for tests), initialize schema, and seed default pack if empty.
-    pub fn open(db_path: &str, packs: Vec<LocalPack>) -> rusqlite::Result<Self> {
-        let conn = Connection::open(db_path)?;
+    /// Open an in-memory or ephemeral SQLite database (for tests).
+    pub fn open(db_path: &str, packs: Vec<LocalPack>) -> Result<Self, String> {
+        let key = Arc::new(Zeroizing::new(generate_master_key()));
+        Self::open_with_key(db_path, key, packs)
+    }
+
+    /// Open a file-backed SQLite database with a persistent 0600 master key and key-check verification.
+    pub fn open_file(
+        db_path: &Path,
+        key_path: &Path,
+        packs: Vec<LocalPack>,
+    ) -> Result<Self, String> {
+        if let Some(parent) = db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+        }
+        let db_str = db_path
+            .to_str()
+            .ok_or_else(|| "Invalid database path".to_string())?;
+
+        // Check if existing DB already has org_state rows before loading/creating master key
+        let has_existing_org = if db_path.exists() {
+            let probe = Connection::open(db_path).map_err(|e| e.to_string())?;
+            let count: i64 = probe
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='org_state'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if count > 0 {
+                probe
+                    .query_row("SELECT COUNT(*) FROM org_state", [], |r| r.get(0))
+                    .unwrap_or(0)
+                    > 0
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        let key = Arc::new(
+            load_or_create_master_key(key_path, has_existing_org)
+                .map_err(|e| format!("Master key error: {e}"))?,
+        );
+        let db = Self::open_with_key(db_str, key, packs)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(db_path, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(db)
+    }
+
+    pub fn open_with_key(
+        db_path: &str,
+        master_key: Arc<Zeroizing<[u8; 32]>>,
+        packs: Vec<LocalPack>,
+    ) -> Result<Self, String> {
+        let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA foreign_keys = ON;",
-        )?;
-        let master_key = generate_master_key();
+             PRAGMA foreign_keys = ON;
+             PRAGMA secure_delete = ON;
+             PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(|e| e.to_string())?;
+
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             master_key,
             packs,
         };
-        db.init_schema()?;
-        let has_org: i64 = {
-            let c = db.conn.lock().unwrap();
-            c.query_row("SELECT COUNT(*) FROM org_state", [], |r| r.get(0))?
+        db.init_schema().map_err(|e| e.to_string())?;
+
+        let (has_org, existing_kcv): (i64, Option<String>) = {
+            let c = db.conn.lock().unwrap_or_else(|p| p.into_inner());
+            let cnt: i64 = c
+                .query_row("SELECT COUNT(*) FROM org_state", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            let kcv: Option<String> = if cnt > 0 {
+                c.query_row(
+                    "SELECT key_check FROM org_state WHERE id = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .flatten()
+            } else {
+                None
+            };
+            (cnt, kcv)
         };
-        if has_org == 0 && !db.packs.is_empty() {
+
+        if has_org > 0 {
+            if let Some(kcv) = existing_kcv {
+                if !kcv.is_empty() {
+                    let pt = decrypt_field_aad(&db.master_key, "org_state.key_check|1", &kcv)
+                        .map_err(|_| {
+                            "Master key does not match existing database key_check".to_string()
+                        })?;
+                    if pt != "kcv-v1" {
+                        return Err("Master key verification value mismatch".to_string());
+                    }
+                }
+            } else {
+                // Upgrade older DB row with a key_check bound to current key
+                let kcv = encrypt_field_aad(&db.master_key, "org_state.key_check|1", "kcv-v1")
+                    .map_err(|e| e.to_string())?;
+                let c = db.conn.lock().unwrap_or_else(|p| p.into_inner());
+                c.execute(
+                    "UPDATE org_state SET key_check = ?1 WHERE id = 1",
+                    params![kcv],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        } else if !db.packs.is_empty() {
             let first = db.packs[0].clone();
             db.load_pack(&first)?;
         }
+
         Ok(db)
     }
 
+    pub fn with_tx<T>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let out = f(&tx)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+
     fn init_schema(&self) -> rusqlite::Result<()> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS org_state (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 pack_id TEXT NOT NULL,
                 pack_json TEXT NOT NULL,
                 testimonies_logged INTEGER NOT NULL DEFAULT 0,
-                export_approvals INTEGER NOT NULL DEFAULT 0
+                export_approvals INTEGER NOT NULL DEFAULT 0,
+                key_check TEXT
             );
             CREATE TABLE IF NOT EXISTS campaigns (
                 id TEXT PRIMARY KEY,
@@ -118,12 +284,27 @@ impl PodDb {
                 hours_logged REAL NOT NULL DEFAULT 0,
                 rest_mode INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                person_id TEXT NOT NULL,
+                token_hash BLOB NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT
+            );
             CREATE TABLE IF NOT EXISTS invites (
                 code TEXT PRIMARY KEY,
+                code_hash BLOB,
                 target_ring INTEGER NOT NULL,
                 created_by TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 used INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS export_approvals (
+                request_id TEXT NOT NULL,
+                steward_person_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (request_id, steward_person_id)
             );
             CREATE TABLE IF NOT EXISTS walk_routes (
                 id TEXT PRIMARY KEY,
@@ -228,258 +409,545 @@ impl PodDb {
             "ALTER TABLE org_pods ADD COLUMN members_json TEXT NOT NULL DEFAULT '[]'",
             [],
         );
+        let _ = c.execute("ALTER TABLE org_state ADD COLUMN key_check TEXT", []);
+        let _ = c.execute("ALTER TABLE invites ADD COLUMN code_hash BLOB", []);
         Ok(())
     }
 
-    /// Replace active workspace state with a selected LocalPack (live pack switcher).
-    pub fn load_pack(&self, pack: &LocalPack) -> rusqlite::Result<()> {
-        let c = self.conn.lock().unwrap();
-        c.execute_batch(
-            "DELETE FROM org_state;
-             DELETE FROM campaigns;
-             DELETE FROM mobius_loops;
-             DELETE FROM people;
-             DELETE FROM invites;
-             DELETE FROM walk_routes;
-             DELETE FROM walk_stops;
-             DELETE FROM ring3_briefs;
-             DELETE FROM pulse_checkins;
-             DELETE FROM rsvps;
-             DELETE FROM audit_log;
-             DELETE FROM staging_areas;
-             DELETE FROM activity_notes;
-             DELETE FROM org_pods;
-             DELETE FROM leader_huddle;
-             DELETE FROM marketing_channels;
-             DELETE FROM ab_pitches;",
-        )?;
-
-        let pack_json = serde_json::to_string(pack).unwrap_or_default();
-        c.execute(
-            "INSERT INTO org_state (id, pack_id, pack_json, testimonies_logged, export_approvals) VALUES (1, ?1, ?2, 1, 0)",
-            params![pack.id, pack_json],
-        )?;
-
+    /// Replace active workspace state with a selected LocalPack inside a single atomic transaction.
+    pub fn load_pack(&self, pack: &LocalPack) -> Result<(), String> {
+        // Validate 501(c)(3) guardrails across pack targets & campaigns before touching DB
+        for t in &pack.targets {
+            validate_target_for_mode(pack.org_mode, t.kind).map_err(|e| e.to_string())?;
+        }
         for camp in &pack.sample_campaigns {
-            let tkind = serde_json::to_string(&camp.target_kind).unwrap_or_else(|_| "\"public_board\"".into());
-            c.execute(
-                "INSERT INTO campaigns (id, title, place, target_name, target_kind, goal_sentence, shared_coalition_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![camp.id, camp.title, camp.place, camp.target_name, tkind.trim_matches('"'), camp.goal_sentence, camp.shared_coalition_id],
-            )?;
-            let rhythm = serde_json::to_string(&camp.active_loop_rhythm).unwrap_or_else(|_| "\"steady\"".into());
-            c.execute(
-                "INSERT INTO mobius_loops (id, campaign_id, loop_number, title, rhythm, action_date, ask, owner, backup, evidence_stage, status)
-                 VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active')",
-                params![
-                    uuid::Uuid::new_v4().to_string(),
-                    camp.id,
-                    camp.active_loop_title,
-                    rhythm.trim_matches('"'),
-                    camp.active_loop_date,
-                    camp.active_ask,
-                    camp.owner,
-                    camp.backup,
-                    camp.evidence_stage as u8,
-                ],
-            )?;
+            validate_target_for_mode(pack.org_mode, camp.target_kind)
+                .map_err(|e| e.to_string())?;
         }
 
-        for p in &pack.sample_people {
-            let enc = encrypt_field(&self.master_key, &p.contact_info).unwrap_or_default();
-            let stance = serde_json::to_string(&p.stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
-            c.execute(
-                "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    p.id,
-                    p.handle_or_name,
-                    enc,
-                    p.trust_ring as u8,
-                    p.vouched_by,
-                    stance.trim_matches('"'),
-                    p.district,
-                    p.hours_logged,
-                    p.rest_mode as i32
-                ],
-            )?;
-        }
+        let kcv = encrypt_field_aad(&self.master_key, "org_state.key_check|1", "kcv-v1")
+            .map_err(|e| e.to_string())?;
+        let clean_pack = sanitize_pack_for_storage(pack);
+        let pack_json = serde_json::to_string(&clean_pack).map_err(|e| e.to_string())?;
 
-        for r in &pack.sample_walk_routes {
-            c.execute(
-                "INSERT INTO walk_routes (id, title, description) VALUES (?1, ?2, ?3)",
-                params![r.id, r.title, r.description],
-            )?;
-            for s in &r.stops {
-                let stance = serde_json::to_string(&s.stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
-                c.execute(
-                    "INSERT INTO walk_stops (id, route_id, stop_order, label, address, lat, lng, stance, notes)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![s.id, r.id, s.order, s.label, s.address, s.lat, s.lng, stance.trim_matches('"'), s.notes],
-                )?;
-            }
-        }
-
-        for b in &pack.sample_briefs {
-            let enc = encrypt_field(&self.master_key, &b.body_template).unwrap_or_default();
-            let exp = (Utc::now() + Duration::hours(b.expires_hours)).to_rfc3339();
-            let vars = serde_json::to_string(&b.canary_variants).unwrap_or_else(|_| "[]".into());
-            c.execute(
-                "INSERT INTO ring3_briefs (id, title, body_enc, canary_slot, canary_variants_json, hold_to_view, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![b.id, b.title, enc, b.canary_slot, vars, b.hold_to_view as i32, exp],
-            )?;
-        }
-
-        for sa in &pack.staging_areas {
-            c.execute(
-                "INSERT INTO staging_areas (id, name, address, lat, lng, hours, supplies, captain)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![sa.id, sa.name, sa.address, sa.lat, sa.lng, sa.hours, sa.supplies, sa.captain],
-            )?;
-        }
-
-        for pod in &pack.pods {
-            let members_json = serde_json::to_string(&pod.members).unwrap_or_else(|_| "[]".into());
-            let count = if pod.members.is_empty() {
-                pod.member_count
-            } else {
-                pod.members.len() as u32
-            };
-            c.execute(
-                "INSERT INTO org_pods (id, name, focus_area, lead, hosting_mode, status, member_count, members_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![pod.id, pod.name, pod.focus_area, pod.lead, pod.hosting_mode, pod.status, count, members_json],
-            )?;
-        }
-
-        let org_msg_enc = encrypt_field(
-            &self.master_key,
-            "Pod Leaders: please confirm table & walk-sheet counts before 5:30 PM.",
-        )
-        .unwrap_or_default();
-        c.execute(
-            "INSERT INTO leader_huddle (id, sender, sender_role, pod_name, body_enc, created_at)
-             VALUES (?1, ?2, 'Org Leader', 'All Pods', ?3, ?4)",
-            params![uuid::Uuid::new_v4().to_string(), pack.verified_by, org_msg_enc, Utc::now().to_rfc3339()],
-        )?;
-        if let Some(first_pod) = pack.pods.first() {
-            let pod_msg_enc = encrypt_field(
-                &self.master_key,
-                "Walk sheets printed and staging supplies ready. Backup speakers confirmed.",
+        self.with_tx(|tx| {
+            tx.execute_batch(
+                "DELETE FROM org_state;
+                 DELETE FROM campaigns;
+                 DELETE FROM mobius_loops;
+                 DELETE FROM people;
+                 DELETE FROM sessions;
+                 DELETE FROM invites;
+                 DELETE FROM export_approvals;
+                 DELETE FROM walk_routes;
+                 DELETE FROM walk_stops;
+                 DELETE FROM ring3_briefs;
+                 DELETE FROM pulse_checkins;
+                 DELETE FROM rsvps;
+                 DELETE FROM staging_areas;
+                 DELETE FROM activity_notes;
+                 DELETE FROM org_pods;
+                 DELETE FROM leader_huddle;
+                 DELETE FROM marketing_channels;
+                 DELETE FROM ab_pitches;",
             )
-            .unwrap_or_default();
-            c.execute(
+            .map_err(|e| e.to_string())?;
+
+            tx.execute(
+                "INSERT INTO org_state (id, pack_id, pack_json, testimonies_logged, export_approvals, key_check)
+                 VALUES (1, ?1, ?2, 0, 0, ?3)",
+                params![pack.id, pack_json, kcv],
+            )
+            .map_err(|e| e.to_string())?;
+
+            for camp in &pack.sample_campaigns {
+                let tkind = serde_json::to_string(&camp.target_kind)
+                    .unwrap_or_else(|_| "\"public_board\"".into());
+                tx.execute(
+                    "INSERT INTO campaigns (id, title, place, target_name, target_kind, goal_sentence, shared_coalition_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        camp.id,
+                        camp.title,
+                        camp.place,
+                        camp.target_name,
+                        tkind.trim_matches('"'),
+                        camp.goal_sentence,
+                        camp.shared_coalition_id
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                let rhythm = serde_json::to_string(&camp.active_loop_rhythm)
+                    .unwrap_or_else(|_| "\"steady\"".into());
+                tx.execute(
+                    "INSERT INTO mobius_loops (id, campaign_id, loop_number, title, rhythm, action_date, ask, owner, backup, evidence_stage, status)
+                     VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active')",
+                    params![
+                        uuid::Uuid::new_v4().to_string(),
+                        camp.id,
+                        camp.active_loop_title,
+                        rhythm.trim_matches('"'),
+                        camp.active_loop_date,
+                        camp.active_ask,
+                        camp.owner,
+                        camp.backup,
+                        camp.evidence_stage as u8,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            for p in &pack.sample_people {
+                let aad = format!("people.contact_enc|{}", p.id);
+                let enc = encrypt_field_aad(&self.master_key, &aad, &p.contact_info)
+                    .map_err(|e| e.to_string())?;
+                let stance = serde_json::to_string(&p.stance)
+                    .unwrap_or_else(|_| "\"on_the_fence\"".into());
+                tx.execute(
+                    "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        p.id,
+                        p.handle_or_name,
+                        enc,
+                        p.trust_ring as u8,
+                        p.vouched_by,
+                        stance.trim_matches('"'),
+                        p.district,
+                        p.hours_logged,
+                        p.rest_mode as i32
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            for r in &pack.sample_walk_routes {
+                tx.execute(
+                    "INSERT INTO walk_routes (id, title, description) VALUES (?1, ?2, ?3)",
+                    params![r.id, r.title, r.description],
+                )
+                .map_err(|e| e.to_string())?;
+                for s in &r.stops {
+                    let stance = serde_json::to_string(&s.stance)
+                        .unwrap_or_else(|_| "\"on_the_fence\"".into());
+                    tx.execute(
+                        "INSERT INTO walk_stops (id, route_id, stop_order, label, address, lat, lng, stance, notes)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![
+                            s.id,
+                            r.id,
+                            s.order,
+                            s.label,
+                            s.address,
+                            s.lat,
+                            s.lng,
+                            stance.trim_matches('"'),
+                            s.notes
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+
+            for b in &pack.sample_briefs {
+                let aad = format!("ring3_briefs.body_enc|{}", b.id);
+                let enc = encrypt_field_aad(&self.master_key, &aad, &b.body_template)
+                    .map_err(|e| e.to_string())?;
+                let exp = (Utc::now() + Duration::hours(b.expires_hours)).to_rfc3339();
+                let vars =
+                    serde_json::to_string(&b.canary_variants).unwrap_or_else(|_| "[]".into());
+                tx.execute(
+                    "INSERT INTO ring3_briefs (id, title, body_enc, canary_slot, canary_variants_json, hold_to_view, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        b.id,
+                        b.title,
+                        enc,
+                        b.canary_slot,
+                        vars,
+                        b.hold_to_view as i32,
+                        exp
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            for sa in &pack.staging_areas {
+                tx.execute(
+                    "INSERT INTO staging_areas (id, name, address, lat, lng, hours, supplies, captain)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        sa.id, sa.name, sa.address, sa.lat, sa.lng, sa.hours, sa.supplies,
+                        sa.captain
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            for pod in &pack.pods {
+                let members_json =
+                    serde_json::to_string(&pod.members).unwrap_or_else(|_| "[]".into());
+                let count = if pod.members.is_empty() {
+                    pod.member_count
+                } else {
+                    pod.members.len() as u32
+                };
+                tx.execute(
+                    "INSERT INTO org_pods (id, name, focus_area, lead, hosting_mode, status, member_count, members_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        pod.id,
+                        pod.name,
+                        pod.focus_area,
+                        pod.lead,
+                        pod.hosting_mode,
+                        pod.status,
+                        count,
+                        members_json
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            let org_msg_id = uuid::Uuid::new_v4().to_string();
+            let org_msg_enc = encrypt_field_aad(
+                &self.master_key,
+                &format!("leader_huddle.body_enc|{org_msg_id}"),
+                "Pod Leaders: please confirm table & walk-sheet counts before 5:30 PM.",
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
                 "INSERT INTO leader_huddle (id, sender, sender_role, pod_name, body_enc, created_at)
-                 VALUES (?1, ?2, 'Pod Leader', ?3, ?4, ?5)",
+                 VALUES (?1, ?2, 'Org Leader', 'All Pods', ?3, ?4)",
+                params![org_msg_id, pack.verified_by, org_msg_enc, Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+
+            if let Some(first_pod) = pack.pods.first() {
+                let pod_msg_id = uuid::Uuid::new_v4().to_string();
+                let pod_msg_enc = encrypt_field_aad(
+                    &self.master_key,
+                    &format!("leader_huddle.body_enc|{pod_msg_id}"),
+                    "Walk sheets printed and staging supplies ready. Backup speakers confirmed.",
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO leader_huddle (id, sender, sender_role, pod_name, body_enc, created_at)
+                     VALUES (?1, ?2, 'Pod Leader', ?3, ?4, ?5)",
+                    params![
+                        pod_msg_id,
+                        first_pod.lead,
+                        first_pod.name,
+                        pod_msg_enc,
+                        Utc::now().to_rfc3339()
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            let channels = [
+                ("ch-door", "Door Flyer QR", "door-flyer", 0u32, 0u32),
+                ("ch-lib", "Library Table QR", "library-table", 0, 0),
+                ("ch-cafe", "Coffee Shop Poster", "coffee-poster", 0, 0),
+                ("ch-social", "Social Bio Link", "social-bio", 0, 0),
+            ];
+            for (id, label, code, scans, refs) in channels {
+                tx.execute(
+                    "INSERT INTO marketing_channels (id, label, code, scans, referrals) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id, label, code, scans, refs],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let pitches = [
+                (
+                    "pitch-a",
+                    "A",
+                    "Protect Our Neighborhood Voice — 3 Minutes at the Mic",
+                    0u32,
+                    0u32,
+                ),
+                (
+                    "pitch-b",
+                    "B",
+                    "Hold the Board to a Clear Public Vote Date",
+                    0,
+                    0,
+                ),
+            ];
+            for (id, var, hl, tries, conv) in pitches {
+                tx.execute(
+                    "INSERT INTO ab_pitches (id, variant, headline, tries, converted) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id, var, hl, tries, conv],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+
+            let (note_cat, note_msg, note_lat, note_lng) = if pack.id == "la-seals-demo" {
+                (
+                    "parking",
+                    "PCH north lot near Will Rogers is packed — carpool or stage at Pier South Canopy.",
+                    34.0180,
+                    -118.5010,
+                )
+            } else if pack.id == "club-demo" {
+                (
+                    "traffic",
+                    "Road work on Oak Ave between 2nd & 3rd — walk from Main St Coffee HQ.",
+                    40.7429,
+                    -73.6435,
+                )
+            } else {
+                (
+                    "traffic",
+                    "Heavy traffic on Hempstead Tpke near Meacham Ave — use back entrance parking at Elmont Library.",
+                    40.7045,
+                    -73.6940,
+                )
+            };
+            tx.execute(
+                "INSERT INTO activity_notes (id, category, message, author, lat, lng, active, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
                 params![
                     uuid::Uuid::new_v4().to_string(),
-                    first_pod.lead,
-                    first_pod.name,
-                    pod_msg_enc,
+                    note_cat,
+                    note_msg,
+                    pack.verified_by,
+                    note_lat,
+                    note_lng,
                     Utc::now().to_rfc3339()
                 ],
-            )?;
-        }
+            )
+            .map_err(|e| e.to_string())?;
 
-        let channels = [
-            ("ch-door", "Door Flyer QR", "door-flyer", 12, 3),
-            ("ch-lib", "Library Table QR", "library-table", 14, 5),
-            ("ch-cafe", "Coffee Shop Poster", "coffee-poster", 6, 2),
-            ("ch-social", "Social Bio Link", "social-bio", 4, 1),
-        ];
-        for (id, label, code, scans, refs) in channels {
-            c.execute(
-                "INSERT INTO marketing_channels (id, label, code, scans, referrals) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, label, code, scans, refs],
-            )?;
-        }
-        let pitches = [
-            ("pitch-a", "A", "Protect Our Neighborhood Voice — 3 Minutes at the Mic", 18, 11),
-            ("pitch-b", "B", "Hold the Board to a Clear Public Vote Date", 16, 7),
-        ];
-        for (id, var, hl, tries, conv) in pitches {
-            c.execute(
-                "INSERT INTO ab_pitches (id, variant, headline, tries, converted) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, var, hl, tries, conv],
-            )?;
-        }
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('pack_loaded', ?1, ?2)",
+                params![format!("Loaded Local Pack: {}", pack.id), Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
 
-        let (note_cat, note_msg, note_lat, note_lng) = if pack.id == "la-seals-demo" {
-            ("parking", "PCH north lot near Will Rogers is packed — carpool or stage at Pier South Canopy.", 34.0180, -118.5010)
-        } else if pack.id == "club-demo" {
-            ("traffic", "Road work on Oak Ave between 2nd & 3rd — walk from Main St Coffee HQ.", 40.7429, -73.6435)
-        } else {
-            ("traffic", "Heavy traffic on Hempstead Tpke near Meacham Ave — use back entrance parking at Elmont Library.", 40.7045, -73.6940)
+    // ---------- Server-side sessions ----------
+
+    pub fn create_session_for_person(&self, person_id: &str) -> Result<String, String> {
+        let raw_token = random_token_b64();
+        let hash = sha256_bytes(&raw_token);
+        let now = Utc::now();
+        let exp = (now + Duration::hours(12)).to_rfc3339();
+        let sid = uuid::Uuid::new_v4().to_string();
+
+        self.with_tx(|tx| {
+            let exists: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM people WHERE id = ?1",
+                    params![person_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if exists == 0 {
+                return Err("Person not found".to_string());
+            }
+            tx.execute(
+                "INSERT INTO sessions (id, person_id, token_hash, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![sid, person_id, hash, now.to_rfc3339(), exp],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(raw_token)
+        })
+    }
+
+    pub fn create_demo_session_for_ring(&self, ring: TrustRing) -> Result<String, String> {
+        let ring_u = ring as u8;
+        let person_id: String = {
+            let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+            let found: Option<String> = c
+                .query_row(
+                    "SELECT id FROM people WHERE trust_ring = ?1 ORDER BY rowid ASC LIMIT 1",
+                    params![ring_u],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            match found {
+                Some(id) => id,
+                None => {
+                    let pid = format!("demo-ring-{ring_u}-{}", uuid::Uuid::new_v4());
+                    let enc = encrypt_field_aad(
+                        &self.master_key,
+                        &format!("people.contact_enc|{pid}"),
+                        "",
+                    )
+                    .map_err(|e| e.to_string())?;
+                    c.execute(
+                        "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                         VALUES (?1, ?2, ?3, ?4, 'Demo-Bootstrap', 'with_us', 'District 1', 0.0, 0)",
+                        params![pid, format!("Demo-Ring{ring_u}"), enc, ring_u],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    pid
+                }
+            }
         };
-        c.execute(
-            "INSERT INTO activity_notes (id, category, message, author, lat, lng, active, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
-            params![uuid::Uuid::new_v4().to_string(), note_cat, note_msg, pack.verified_by, note_lat, note_lng, Utc::now().to_rfc3339()],
-        )?;
+        self.create_session_for_person(&person_id)
+    }
 
+    pub fn session_for_token(&self, raw_token: &str) -> Result<Option<AuthSession>, String> {
+        let hash = sha256_bytes(raw_token);
+        let now = Utc::now().to_rfc3339();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        c.query_row(
+            "SELECT s.id, p.id, p.handle_or_name, p.trust_ring
+             FROM sessions s
+             JOIN people p ON p.id = s.person_id
+             WHERE s.token_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2",
+            params![hash, now],
+            |r| {
+                let ring_u: u8 = r.get(3)?;
+                Ok(AuthSession {
+                    session_id: r.get(0)?,
+                    person_id: r.get(1)?,
+                    handle: r.get(2)?,
+                    ring: TrustRing::try_from(ring_u).unwrap_or(TrustRing::Ring1Public),
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn revoke_session(&self, raw_token: &str) -> Result<(), String> {
+        let hash = sha256_bytes(raw_token);
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('pack_loaded', ?1, ?2)",
-            params![format!("Loaded Local Pack: {}", pack.name), Utc::now().to_rfc3339()],
-        )?;
+            "UPDATE sessions SET revoked_at = ?1 WHERE token_hash = ?2",
+            params![Utc::now().to_rfc3339(), hash],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 
-    pub fn active_pack(&self) -> rusqlite::Result<LocalPack> {
-        let c = self.conn.lock().unwrap();
-        let json: String = c.query_row("SELECT pack_json FROM org_state WHERE id = 1", [], |r| r.get(0))?;
-        Ok(serde_json::from_str(&json).expect("valid pack json"))
+    // ---------- Org State & Pack ----------
+
+    pub fn active_pack(&self) -> Result<LocalPack, String> {
+        let json: String = {
+            let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+            c.query_row("SELECT pack_json FROM org_state WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| e.to_string())?
+        };
+        // Parse outside mutex lock so malformed JSON can never poison the mutex
+        serde_json::from_str(&json).map_err(|e| format!("Corrupt org pack JSON: {e}"))
     }
 
-    /// Toggle 100% Anonymous / Zero-PII Mode for the active organization.
-    pub fn set_anonymous_mode(&self, enabled: bool) -> rusqlite::Result<LocalPack> {
-        let mut pack = self.active_pack()?;
-        pack.anonymous_mode = enabled;
-        let pack_json = serde_json::to_string(&pack).expect("serialize pack");
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "UPDATE org_state SET pack_json = ?1 WHERE id = 1",
-            params![pack_json],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ANONYMOUS_MODE_UPDATED', ?1, ?2)",
-            params![
-                format!("Org anonymous_mode set to {}", enabled),
-                Utc::now().to_rfc3339()
-            ],
-        )?;
-        Ok(pack)
+    /// Toggle 100% Anonymous / Zero-PII Mode atomically; when enabling, purges stored contacts and scrubs handles.
+    pub fn set_anonymous_mode(&self, enabled: bool, actor_id: &str) -> Result<LocalPack, String> {
+        self.with_tx(|tx| {
+            let json: String = tx
+                .query_row("SELECT pack_json FROM org_state WHERE id = 1", [], |r| {
+                    r.get(0)
+                })
+                .map_err(|e| e.to_string())?;
+            let mut pack: LocalPack = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            pack.anonymous_mode = enabled;
+            let pack_json = serde_json::to_string(&pack).map_err(|e| e.to_string())?;
+
+            tx.execute(
+                "UPDATE org_state SET pack_json = ?1 WHERE id = 1",
+                params![pack_json],
+            )
+            .map_err(|e| e.to_string())?;
+
+            if enabled {
+                // Purge encrypted contacts and anonymize handles on disk
+                let mut stmt = tx
+                    .prepare("SELECT id FROM people")
+                    .map_err(|e| e.to_string())?;
+                let ids: Vec<String> = stmt
+                    .query_map([], |r| r.get(0))
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                drop(stmt);
+
+                for pid in ids {
+                    let codename = generate_anonymous_codename(random_u64());
+                    let empty_enc = encrypt_field_aad(
+                        &self.master_key,
+                        &format!("people.contact_enc|{pid}"),
+                        "",
+                    )
+                    .map_err(|e| e.to_string())?;
+                    tx.execute(
+                        "UPDATE people SET handle_or_name = ?1, contact_enc = ?2, vouched_by = 'Vouched' WHERE id = ?3",
+                        params![codename, empty_enc, pid],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                tx.execute(
+                    "UPDATE pulse_checkins SET person_handle = 'Anonymous'",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute("UPDATE rsvps SET person_handle = 'Anonymous'", [])
+                    .map_err(|e| e.to_string())?;
+            }
+
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ANONYMOUS_MODE_UPDATED', ?1, ?2)",
+                params![
+                    format!("actor={} anonymous_mode={}", actor_id, enabled),
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+
+            Ok(pack)
+        })
     }
 
-    /// Add an official public safety / 511 traffic / OEM feed to the active pack.
+    /// Add an official public safety / 511 traffic / OEM feed to the active pack atomically.
     pub fn add_public_safety_feed(
         &self,
         label: &str,
         kind: &str,
         url: &str,
-    ) -> rusqlite::Result<PublicSafetyFeed> {
-        let mut pack = self.active_pack()?;
-        let feed = PublicSafetyFeed {
-            id: uuid::Uuid::new_v4().to_string(),
-            label: label.trim().to_string(),
-            kind: kind.trim().to_string(),
-            url: url.trim().to_string(),
-        };
-        pack.public_safety_feeds.push(feed.clone());
-        let pack_json = serde_json::to_string(&pack).expect("serialize pack");
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "UPDATE org_state SET pack_json = ?1 WHERE id = 1",
-            params![pack_json],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('PUBLIC_SAFETY_FEED_ADDED', ?1, ?2)",
-            params![format!("Added public feed {} ({})", feed.label, feed.url), Utc::now().to_rfc3339()],
-        )?;
-        Ok(feed)
+    ) -> Result<PublicSafetyFeed, String> {
+        self.with_tx(|tx| {
+            let json: String = tx
+                .query_row("SELECT pack_json FROM org_state WHERE id = 1", [], |r| {
+                    r.get(0)
+                })
+                .map_err(|e| e.to_string())?;
+            let mut pack: LocalPack = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            let feed = PublicSafetyFeed {
+                id: uuid::Uuid::new_v4().to_string(),
+                label: label.trim().to_string(),
+                kind: kind.trim().to_string(),
+                url: url.trim().to_string(),
+            };
+            pack.public_safety_feeds.push(feed.clone());
+            let pack_json = serde_json::to_string(&pack).map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE org_state SET pack_json = ?1 WHERE id = 1",
+                params![pack_json],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('PUBLIC_SAFETY_FEED_ADDED', ?1, ?2)",
+                params![format!("feed_id={}", feed.id), Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(feed)
+        })
     }
 
+    // ---------- Pods ----------
+
     pub fn list_pods(&self) -> rusqlite::Result<Vec<OrgPod>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c.prepare(
             "SELECT id, name, focus_area, lead, hosting_mode, status, member_count, members_json FROM org_pods ORDER BY name ASC",
         )?;
@@ -507,7 +975,7 @@ impl PodDb {
         lead: &str,
         hosting_mode: &str,
         status: &str,
-    ) -> rusqlite::Result<OrgPod> {
+    ) -> Result<OrgPod, String> {
         let lead_trim = lead.trim().to_string();
         let members = if lead_trim.is_empty() {
             vec![]
@@ -526,87 +994,153 @@ impl PodDb {
             member_count,
             members,
         };
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "INSERT INTO org_pods (id, name, focus_area, lead, hosting_mode, status, member_count, members_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![pod.id, pod.name, pod.focus_area, pod.lead, pod.hosting_mode, pod.status, pod.member_count, members_json],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('POD_CREATED', ?1, ?2)",
-            params![format!("Created pod {} (Lead: {})", pod.name, pod.lead), Utc::now().to_rfc3339()],
-        )?;
-        Ok(pod)
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO org_pods (id, name, focus_area, lead, hosting_mode, status, member_count, members_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    pod.id,
+                    pod.name,
+                    pod.focus_area,
+                    pod.lead,
+                    pod.hosting_mode,
+                    pod.status,
+                    pod.member_count,
+                    members_json
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('POD_CREATED', ?1, ?2)",
+                params![format!("pod_id={}", pod.id), Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(pod)
+        })
     }
 
-    pub fn add_pod_member(&self, pod_id: &str, member: &str) -> rusqlite::Result<OrgPod> {
+    pub fn add_pod_member(&self, pod_id: &str, member: &str) -> Result<Option<OrgPod>, String> {
         let m_trim = member.trim();
-        {
-            let c = self.conn.lock().unwrap();
-            let mj: String = c.query_row(
-                "SELECT members_json FROM org_pods WHERE id = ?1",
-                params![pod_id],
-                |r| r.get(0),
-            )?;
+        self.with_tx(|tx| {
+            let row: Option<(String, String, String, String, String, String)> = tx
+                .query_row(
+                    "SELECT name, focus_area, lead, hosting_mode, status, members_json FROM org_pods WHERE id = ?1",
+                    params![pod_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((name, focus_area, lead, hosting_mode, status, mj)) = row else {
+                return Ok(None);
+            };
             let mut members: Vec<String> = serde_json::from_str(&mj).unwrap_or_default();
             if !m_trim.is_empty() && !members.iter().any(|x| x == m_trim) {
                 members.push(m_trim.to_string());
             }
             let next_mj = serde_json::to_string(&members).unwrap_or_else(|_| "[]".into());
-            c.execute(
+            let count = members.len() as u32;
+            tx.execute(
                 "UPDATE org_pods SET members_json = ?1, member_count = ?2 WHERE id = ?3",
-                params![next_mj, members.len() as u32, pod_id],
-            )?;
-            c.execute(
+                params![next_mj, count, pod_id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
                 "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('POD_MEMBER_UPDATED', ?1, ?2)",
-                params![format!("Added {} to pod {}", m_trim, pod_id), Utc::now().to_rfc3339()],
-            )?;
-        }
-        Ok(self.list_pods()?.into_iter().find(|p| p.id == pod_id).unwrap())
+                params![format!("pod_id={} action=add", pod_id), Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Some(OrgPod {
+                id: pod_id.to_string(),
+                name,
+                focus_area,
+                lead,
+                hosting_mode,
+                status,
+                member_count: count,
+                members,
+            }))
+        })
     }
 
-    pub fn remove_pod_member(&self, pod_id: &str, member: &str) -> rusqlite::Result<OrgPod> {
+    pub fn remove_pod_member(&self, pod_id: &str, member: &str) -> Result<Option<OrgPod>, String> {
         let m_trim = member.trim();
-        {
-            let c = self.conn.lock().unwrap();
-            let mj: String = c.query_row(
-                "SELECT members_json FROM org_pods WHERE id = ?1",
-                params![pod_id],
-                |r| r.get(0),
-            )?;
+        self.with_tx(|tx| {
+            let row: Option<(String, String, String, String, String, String)> = tx
+                .query_row(
+                    "SELECT name, focus_area, lead, hosting_mode, status, members_json FROM org_pods WHERE id = ?1",
+                    params![pod_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((name, focus_area, lead, hosting_mode, status, mj)) = row else {
+                return Ok(None);
+            };
             let mut members: Vec<String> = serde_json::from_str(&mj).unwrap_or_default();
             members.retain(|x| x != m_trim);
             let next_mj = serde_json::to_string(&members).unwrap_or_else(|_| "[]".into());
-            c.execute(
+            let count = members.len() as u32;
+            tx.execute(
                 "UPDATE org_pods SET members_json = ?1, member_count = ?2 WHERE id = ?3",
-                params![next_mj, members.len() as u32, pod_id],
-            )?;
-            c.execute(
+                params![next_mj, count, pod_id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
                 "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('POD_MEMBER_UPDATED', ?1, ?2)",
-                params![format!("Removed {} from pod {}", m_trim, pod_id), Utc::now().to_rfc3339()],
-            )?;
-        }
-        Ok(self.list_pods()?.into_iter().find(|p| p.id == pod_id).unwrap())
+                params![format!("pod_id={} action=remove", pod_id), Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Some(OrgPod {
+                id: pod_id.to_string(),
+                name,
+                focus_area,
+                lead,
+                hosting_mode,
+                status,
+                member_count: count,
+                members,
+            }))
+        })
     }
 
-    pub fn list_leader_messages(&self) -> rusqlite::Result<Vec<LeaderMessage>> {
-        let c = self.conn.lock().unwrap();
-        let mut stmt = c.prepare(
-            "SELECT id, sender, sender_role, pod_name, body_enc, created_at FROM leader_huddle ORDER BY created_at DESC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            let enc: String = r.get(4)?;
-            let body = decrypt_field(&self.master_key, &enc).unwrap_or_else(|_| "[Encrypted]".into());
-            Ok(LeaderMessage {
-                id: r.get(0)?,
-                sender: r.get(1)?,
-                sender_role: r.get(2)?,
-                pod_name: r.get(3)?,
-                body,
-                created_at: r.get(5)?,
+    // ---------- Leaders-Only Huddle ----------
+
+    pub fn list_leader_messages(&self) -> Result<Vec<LeaderMessage>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT id, sender, sender_role, pod_name, body_enc, created_at FROM leader_huddle ORDER BY created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
             })
-        })?;
-        rows.collect()
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, sender, sender_role, pod_name, enc, created_at) =
+                row.map_err(|e| e.to_string())?;
+            let aad = format!("leader_huddle.body_enc|{id}");
+            let body = decrypt_field_aad(&self.master_key, &aad, &enc)
+                .map_err(|_| "Failed to decrypt leader huddle message".to_string())?;
+            out.push(LeaderMessage {
+                id,
+                sender,
+                sender_role,
+                pod_name,
+                body,
+                created_at,
+            });
+        }
+        Ok(out)
     }
 
     pub fn add_leader_message(
@@ -615,7 +1149,8 @@ impl PodDb {
         sender_role: &str,
         pod_name: &str,
         body: &str,
-    ) -> rusqlite::Result<LeaderMessage> {
+        actor_id: &str,
+    ) -> Result<LeaderMessage, String> {
         let msg = LeaderMessage {
             id: uuid::Uuid::new_v4().to_string(),
             sender: sender.trim().to_string(),
@@ -624,22 +1159,35 @@ impl PodDb {
             body: body.trim().to_string(),
             created_at: Utc::now().to_rfc3339(),
         };
-        let enc = encrypt_field(&self.master_key, &msg.body).unwrap_or_default();
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "INSERT INTO leader_huddle (id, sender, sender_role, pod_name, body_enc, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![msg.id, msg.sender, msg.sender_role, msg.pod_name, enc, msg.created_at],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('LEADER_HUDDLE_MSG', ?1, ?2)",
-            params![format!("{} ({}) posted to Leaders-Only Huddle", msg.sender, msg.sender_role), Utc::now().to_rfc3339()],
-        )?;
-        Ok(msg)
+        let aad = format!("leader_huddle.body_enc|{}", msg.id);
+        let enc = encrypt_field_aad(&self.master_key, &aad, &msg.body).map_err(|e| e.to_string())?;
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO leader_huddle (id, sender, sender_role, pod_name, body_enc, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    msg.id,
+                    msg.sender,
+                    msg.sender_role,
+                    msg.pod_name,
+                    enc,
+                    msg.created_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('LEADER_HUDDLE_MSG', ?1, ?2)",
+                params![format!("actor={} msg_id={}", actor_id, msg.id), Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(msg)
+        })
     }
 
+    // ---------- Campaigns & Marketing ----------
+
     pub fn list_campaigns(&self) -> rusqlite::Result<Vec<CampaignSeed>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c.prepare(
             "SELECT id, title, place, target_name, target_kind, goal_sentence, shared_coalition_id
              FROM campaigns ORDER BY rowid DESC",
@@ -665,7 +1213,7 @@ impl PodDb {
                 shared_coalition_id: r.get(6)?,
                 active_loop_title: "Active Campaign Loop".into(),
                 active_loop_rhythm: LoopRhythm::Steady,
-                active_loop_date: "2026-12-19".into(),
+                active_loop_date: Utc::now().format("%Y-%m-%d").to_string(),
                 active_ask: "Show up and put a clear date on the record.".into(),
                 owner: "Org Steward".into(),
                 backup: "Backup Mentor".into(),
@@ -683,44 +1231,56 @@ impl PodDb {
         target_kind: TargetKind,
         goal_sentence: &str,
         anonymous_locked: bool,
-    ) -> rusqlite::Result<CampaignSeed> {
+    ) -> Result<CampaignSeed, String> {
         let id = uuid::Uuid::new_v4().to_string();
-        let tk_s = serde_json::to_string(&target_kind).unwrap_or_else(|_| "\"public_board\"".into());
+        let tk_s =
+            serde_json::to_string(&target_kind).unwrap_or_else(|_| "\"public_board\"".into());
         let shared = if anonymous_locked {
             Some("anon_locked".to_string())
         } else {
             None
         };
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "INSERT INTO campaigns (id, title, place, target_name, target_kind, goal_sentence, shared_coalition_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, title.trim(), place.trim(), target_name.trim(), tk_s.trim_matches('"'), goal_sentence.trim(), shared],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('CAMPAIGN_CREATED', ?1, ?2)",
-            params![format!("Created campaign {} (anon_locked={})", title.trim(), anonymous_locked), Utc::now().to_rfc3339()],
-        )?;
-        Ok(CampaignSeed {
-            id,
-            title: title.trim().to_string(),
-            place: place.trim().to_string(),
-            target_name: target_name.trim().to_string(),
-            target_kind,
-            goal_sentence: goal_sentence.trim().to_string(),
-            shared_coalition_id: shared,
-            active_loop_title: "Loop #1".into(),
-            active_loop_rhythm: LoopRhythm::Steady,
-            active_loop_date: "2026-12-19".into(),
-            active_ask: goal_sentence.trim().to_string(),
-            owner: "Org Steward".into(),
-            backup: "Backup Mentor".into(),
-            evidence_stage: EvidenceStage::Rehearsal,
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO campaigns (id, title, place, target_name, target_kind, goal_sentence, shared_coalition_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    title.trim(),
+                    place.trim(),
+                    target_name.trim(),
+                    tk_s.trim_matches('"'),
+                    goal_sentence.trim(),
+                    shared
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('CAMPAIGN_CREATED', ?1, ?2)",
+                params![format!("campaign_id={} anon_locked={}", id, anonymous_locked), Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(CampaignSeed {
+                id,
+                title: title.trim().to_string(),
+                place: place.trim().to_string(),
+                target_name: target_name.trim().to_string(),
+                target_kind,
+                goal_sentence: goal_sentence.trim().to_string(),
+                shared_coalition_id: shared,
+                active_loop_title: "Loop #1".into(),
+                active_loop_rhythm: LoopRhythm::Steady,
+                active_loop_date: Utc::now().format("%Y-%m-%d").to_string(),
+                active_ask: goal_sentence.trim().to_string(),
+                owner: "Org Steward".into(),
+                backup: "Backup Mentor".into(),
+                evidence_stage: EvidenceStage::Rehearsal,
+            })
         })
     }
 
     pub fn list_marketing_channels(&self) -> rusqlite::Result<Vec<MarketingChannel>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c.prepare(
             "SELECT id, label, code, scans, referrals FROM marketing_channels ORDER BY scans DESC",
         )?;
@@ -737,17 +1297,23 @@ impl PodDb {
     }
 
     pub fn record_channel_hit(&self, id: &str, is_referral: bool) -> rusqlite::Result<()> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         if is_referral {
-            c.execute("UPDATE marketing_channels SET referrals = referrals + 1 WHERE id = ?1", params![id])?;
+            c.execute(
+                "UPDATE marketing_channels SET referrals = referrals + 1 WHERE id = ?1",
+                params![id],
+            )?;
         } else {
-            c.execute("UPDATE marketing_channels SET scans = scans + 1 WHERE id = ?1", params![id])?;
+            c.execute(
+                "UPDATE marketing_channels SET scans = scans + 1 WHERE id = ?1",
+                params![id],
+            )?;
         }
         Ok(())
     }
 
     pub fn list_ab_pitches(&self) -> rusqlite::Result<Vec<AbPitch>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c.prepare(
             "SELECT id, variant, headline, tries, converted FROM ab_pitches ORDER BY variant ASC",
         )?;
@@ -764,20 +1330,25 @@ impl PodDb {
     }
 
     pub fn record_pitch_result(&self, id: &str, converted: bool) -> rusqlite::Result<()> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         if converted {
             c.execute(
                 "UPDATE ab_pitches SET tries = tries + 1, converted = converted + 1 WHERE id = ?1",
                 params![id],
             )?;
         } else {
-            c.execute("UPDATE ab_pitches SET tries = tries + 1 WHERE id = ?1", params![id])?;
+            c.execute(
+                "UPDATE ab_pitches SET tries = tries + 1 WHERE id = ?1",
+                params![id],
+            )?;
         }
         Ok(())
     }
 
+    // ---------- Loops ----------
+
     pub fn list_loops(&self) -> rusqlite::Result<Vec<MobiusLoop>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c.prepare(
             "SELECT id, campaign_id, loop_number, title, rhythm, action_date, ask, owner, backup, evidence_stage, status, twist_asked, twist_response, twist_learned, next_check_date
              FROM mobius_loops ORDER BY loop_number DESC",
@@ -800,7 +1371,8 @@ impl PodDb {
                 ask: r.get(6)?,
                 owner: r.get(7)?,
                 backup: r.get(8)?,
-                evidence_stage: EvidenceStage::try_from(stage_u).unwrap_or(EvidenceStage::Rehearsal),
+                evidence_stage: EvidenceStage::try_from(stage_u)
+                    .unwrap_or(EvidenceStage::Rehearsal),
                 status: r.get(10)?,
                 twist_asked: r.get(11)?,
                 twist_response: r.get(12)?,
@@ -811,39 +1383,211 @@ impl PodDb {
         rows.collect()
     }
 
-    pub fn list_people_steward(&self) -> rusqlite::Result<Vec<PersonStewardView>> {
-        let c = self.conn.lock().unwrap();
-        let mut stmt = c.prepare(
-            "SELECT id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode FROM people ORDER BY trust_ring DESC, handle_or_name ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            let enc: String = r.get(2)?;
-            let contact = decrypt_field(&self.master_key, &enc).ok();
-            let ring_u: u8 = r.get(3)?;
-            let stance_s: String = r.get(5)?;
+    // ---------- People & Check-In ----------
+
+    pub fn list_people_steward(&self) -> Result<Vec<PersonStewardView>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode FROM people ORDER BY trust_ring DESC, handle_or_name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, u8>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, f32>(7)?,
+                    r.get::<_, i32>(8)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, handle_or_name, enc, ring_u, vouched_by, stance_s, district, hours_logged, rest_i) =
+                row.map_err(|e| e.to_string())?;
+            let contact_info = if enc.is_empty() {
+                None
+            } else {
+                let aad = format!("people.contact_enc|{id}");
+                let dec = decrypt_field_aad(&self.master_key, &aad, &enc)
+                    .map_err(|_| format!("Failed to decrypt contact for person {id}"))?;
+                if dec.is_empty() {
+                    None
+                } else {
+                    Some(dec)
+                }
+            };
             let stance = match stance_s.as_str() {
                 "with_us" => Stance::WithUs,
                 "hard_no" => Stance::HardNo,
                 _ => Stance::OnTheFence,
             };
-            let rest_i: i32 = r.get(8)?;
-            Ok(PersonStewardView {
-                id: r.get(0)?,
-                handle_or_name: r.get(1)?,
-                contact_info: contact,
+            out.push(PersonStewardView {
+                id,
+                handle_or_name,
+                contact_info,
                 trust_ring: TrustRing::try_from(ring_u).unwrap_or(TrustRing::Ring1Public),
-                vouched_by: r.get(4)?,
+                vouched_by,
                 stance,
-                district: r.get(6)?,
-                hours_logged: r.get(7)?,
+                district,
+                hours_logged,
                 rest_mode: rest_i != 0,
-            })
-        })?;
-        rows.collect()
+            });
+        }
+        Ok(out)
     }
 
+    pub fn add_checkin(
+        &self,
+        handle: &str,
+        contact: &str,
+        district: &str,
+        stance: Stance,
+        role_tag: &str,
+    ) -> Result<(String, String), String> {
+        // Fail closed if active_pack cannot be read
+        let pack = self.active_pack()?;
+        let contact_trim = contact.trim();
+
+        if pack.anonymous_mode && !contact_trim.is_empty() {
+            return Err(
+                "100% Anonymous Mode does not accept phone numbers or email addresses".to_string(),
+            );
+        }
+        if pack.youth_mode
+            && !contact_trim.is_empty()
+            && contact_trim != "parent-consent-on-file"
+        {
+            return Err(
+                "Youth Mode prohibits collecting minor phone/email at check-in without guardian consent on file"
+                    .to_string(),
+            );
+        }
+
+        let safe_contact = if pack.anonymous_mode {
+            ""
+        } else {
+            contact_trim
+        };
+
+        let safe_handle = if pack.anonymous_mode {
+            // Always assign a server-generated random codename in Anonymous Mode
+            generate_anonymous_codename(random_u64())
+        } else if pack.youth_mode {
+            let h = handle.trim();
+            let has_email = h.contains('@');
+            let digit_count = h.chars().filter(|c| c.is_ascii_digit()).count();
+            if h.is_empty() || has_email || digit_count >= 7 {
+                generate_anonymous_codename(random_u64())
+            } else {
+                h.to_string()
+            }
+        } else {
+            let h = handle.trim();
+            if h.is_empty() {
+                generate_anonymous_codename(random_u64())
+            } else {
+                h.to_string()
+            }
+        };
+
+        let pid = uuid::Uuid::new_v4().to_string();
+        let aad = format!("people.contact_enc|{pid}");
+        let enc = encrypt_field_aad(&self.master_key, &aad, safe_contact)
+            .map_err(|e| e.to_string())?;
+        let stance_s =
+            serde_json::to_string(&stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
+
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                 VALUES (?1, ?2, ?3, 1, 'Self-QR', ?4, ?5, 0.0, 0)",
+                params![
+                    pid,
+                    safe_handle,
+                    enc,
+                    stance_s.trim_matches('"'),
+                    district.trim()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO rsvps (id, person_handle, role_tag, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    uuid::Uuid::new_v4().to_string(),
+                    if pack.anonymous_mode { "Anonymous" } else { &safe_handle },
+                    role_tag.trim(),
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let audit_detail = if pack.anonymous_mode {
+                "Ring 1 check-in".to_string()
+            } else {
+                format!("Ring 1 check-in person_id={pid}")
+            };
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('qr_checkin', ?1, ?2)",
+                params![audit_detail, Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((pid, safe_handle))
+        })
+    }
+
+    pub fn update_person_stance(&self, person_id: &str, stance: Stance) -> rusqlite::Result<()> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let stance_s =
+            serde_json::to_string(&stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
+        c.execute(
+            "UPDATE people SET stance = ?1 WHERE id = ?2",
+            params![stance_s.trim_matches('"'), person_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_person_ring(
+        &self,
+        person_id: &str,
+        new_ring: TrustRing,
+        actor_person_id: &str,
+    ) -> Result<(), String> {
+        if person_id == actor_person_id {
+            return Err("Cannot change your own trust ring".to_string());
+        }
+        let ring_u = new_ring as u8;
+        self.with_tx(|tx| {
+            let updated = tx
+                .execute(
+                    "UPDATE people SET trust_ring = ?1 WHERE id = ?2",
+                    params![ring_u, person_id],
+                )
+                .map_err(|e| e.to_string())?;
+            if updated == 0 {
+                return Err("Person not found".to_string());
+            }
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ring_change', ?1, ?2)",
+                params![
+                    format!("actor={} target={} ring={}", actor_person_id, person_id, ring_u),
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
+    // ---------- Walk Routes & Stops ----------
+
     pub fn list_walk_routes(&self) -> rusqlite::Result<Vec<WalkRoute>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut r_stmt = c.prepare("SELECT id, title, description FROM walk_routes")?;
         let routes: Vec<(String, String, String)> = r_stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -874,69 +1618,14 @@ impl PodDb {
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            out.push(WalkRoute { id, title, description, stops });
+            out.push(WalkRoute {
+                id,
+                title,
+                description,
+                stops,
+            });
         }
         Ok(out)
-    }
-
-    pub fn add_checkin(
-        &self,
-        handle: &str,
-        contact: &str,
-        district: &str,
-        stance: Stance,
-        role_tag: &str,
-    ) -> rusqlite::Result<String> {
-        let anon_mode = self.active_pack().map(|p| p.anonymous_mode).unwrap_or(false);
-        let safe_contact = if anon_mode { "" } else { contact };
-        let safe_handle = if anon_mode && (handle.trim().is_empty() || handle.contains('@')) {
-            let seed = Utc::now().timestamp_nanos_opt().unwrap_or(42) as u64;
-            core_domain::generate_anonymous_codename(seed)
-        } else {
-            handle.to_string()
-        };
-
-        let c = self.conn.lock().unwrap();
-        let pid = uuid::Uuid::new_v4().to_string();
-        let enc = encrypt_field(&self.master_key, safe_contact).unwrap_or_default();
-        let stance_s = serde_json::to_string(&stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
-        c.execute(
-            "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
-             VALUES (?1, ?2, ?3, 1, 'Self-QR', ?4, ?5, 1.0, 0)",
-            params![pid, safe_handle, enc, stance_s.trim_matches('"'), district],
-        )?;
-        c.execute(
-            "INSERT INTO rsvps (id, person_handle, role_tag, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![uuid::Uuid::new_v4().to_string(), safe_handle, role_tag, Utc::now().to_rfc3339()],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('qr_checkin', ?1, ?2)",
-            params![format!("Ring 1 check-in: {} ({})", safe_handle, role_tag), Utc::now().to_rfc3339()],
-        )?;
-        Ok(pid)
-    }
-
-    pub fn update_person_stance(&self, person_id: &str, stance: Stance) -> rusqlite::Result<()> {
-        let c = self.conn.lock().unwrap();
-        let stance_s = serde_json::to_string(&stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
-        c.execute(
-            "UPDATE people SET stance = ?1 WHERE id = ?2",
-            params![stance_s.trim_matches('"'), person_id],
-        )?;
-        Ok(())
-    }
-
-    pub fn update_person_ring(&self, person_id: &str, new_ring: u8, actor: &str) -> rusqlite::Result<()> {
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "UPDATE people SET trust_ring = ?1 WHERE id = ?2",
-            params![new_ring.clamp(1, 4), person_id],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ring_change', ?1, ?2)",
-            params![format!("{} set member {} to Ring {}", actor, person_id, new_ring), Utc::now().to_rfc3339()],
-        )?;
-        Ok(())
     }
 
     pub fn add_walk_stop(
@@ -947,37 +1636,53 @@ impl PodDb {
         lat: f64,
         lng: f64,
         notes: &str,
-    ) -> rusqlite::Result<WalkStop> {
-        let c = self.conn.lock().unwrap();
-        let max_order: u32 = c
-            .query_row(
-                "SELECT COALESCE(MAX(stop_order), 0) FROM walk_stops WHERE route_id = ?1",
-                params![route_id],
-                |r| r.get(0),
+    ) -> Result<WalkStop, String> {
+        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lng) {
+            return Err("Invalid latitude/longitude".to_string());
+        }
+        self.with_tx(|tx| {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM walk_stops WHERE route_id = ?1",
+                    params![route_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if count >= 200 {
+                return Err("Walk route stop limit (200) reached".to_string());
+            }
+            let max_order: u32 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(stop_order), 0) FROM walk_stops WHERE route_id = ?1",
+                    params![route_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let id = uuid::Uuid::new_v4().to_string();
+            let order = max_order + 1;
+            tx.execute(
+                "INSERT INTO walk_stops (id, route_id, stop_order, label, address, lat, lng, stance, notes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'on_the_fence', ?8)",
+                params![id, route_id, order, label.trim(), address.trim(), lat, lng, notes.trim()],
             )
-            .unwrap_or(0);
-        let id = uuid::Uuid::new_v4().to_string();
-        let order = max_order + 1;
-        c.execute(
-            "INSERT INTO walk_stops (id, route_id, stop_order, label, address, lat, lng, stance, notes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'on_the_fence', ?8)",
-            params![id, route_id, order, label, address, lat, lng, notes],
-        )?;
-        Ok(WalkStop {
-            id,
-            order,
-            label: label.to_string(),
-            address: address.to_string(),
-            lat,
-            lng,
-            stance: Stance::OnTheFence,
-            notes: notes.to_string(),
+            .map_err(|e| e.to_string())?;
+            Ok(WalkStop {
+                id,
+                order,
+                label: label.trim().to_string(),
+                address: address.trim().to_string(),
+                lat,
+                lng,
+                stance: Stance::OnTheFence,
+                notes: notes.trim().to_string(),
+            })
         })
     }
 
     pub fn update_walk_stop_stance(&self, stop_id: &str, stance: Stance) -> rusqlite::Result<()> {
-        let c = self.conn.lock().unwrap();
-        let stance_s = serde_json::to_string(&stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let stance_s =
+            serde_json::to_string(&stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
         c.execute(
             "UPDATE walk_stops SET stance = ?1 WHERE id = ?2",
             params![stance_s.trim_matches('"'), stop_id],
@@ -985,138 +1690,258 @@ impl PodDb {
         Ok(())
     }
 
-    pub fn launch_railroad_loop(&self, title: &str, ask: &str, owner: &str) -> rusqlite::Result<MobiusLoop> {
-        let camps = self.list_campaigns()?;
+    pub fn launch_railroad_loop(
+        &self,
+        title: &str,
+        ask: &str,
+        owner: &str,
+    ) -> Result<MobiusLoop, String> {
+        let pack = self.active_pack()?;
+        validate_c3_text_nonpartisan(pack.org_mode, title).map_err(|e| e.to_string())?;
+        validate_c3_text_nonpartisan(pack.org_mode, ask).map_err(|e| e.to_string())?;
+
+        let camps = self.list_campaigns().map_err(|e| e.to_string())?;
         let camp_id = camps
             .first()
             .map(|c| c.id.clone())
             .unwrap_or_else(|| "default".into());
-        let c = self.conn.lock().unwrap();
-        let max_num: u32 = c
-            .query_row("SELECT COALESCE(MAX(loop_number), 0) FROM mobius_loops", [], |r| r.get(0))
-            .unwrap_or(0);
-        let next = MobiusLoop {
-            id: uuid::Uuid::new_v4().to_string(),
-            campaign_id: camp_id,
-            loop_number: max_num + 1,
-            title: title.to_string(),
-            rhythm: LoopRhythm::RailroadUrgent,
-            action_date: (Utc::now() + Duration::hours(24)).format("%Y-%m-%d").to_string(),
-            ask: ask.to_string(),
-            owner: owner.to_string(),
-            backup: "Steward On-Call".to_string(),
-            evidence_stage: EvidenceStage::Submitted,
-            status: "active".to_string(),
-            twist_asked: None,
-            twist_response: None,
-            twist_learned: None,
-            next_check_date: None,
-        };
-        c.execute(
-            "INSERT INTO mobius_loops (id, campaign_id, loop_number, title, rhythm, action_date, ask, owner, backup, evidence_stage, status)
-             VALUES (?1, ?2, ?3, ?4, 'railroad_urgent', ?5, ?6, ?7, ?8, ?9, 'active')",
-            params![
-                next.id,
-                next.campaign_id,
-                next.loop_number,
-                next.title,
-                next.action_date,
-                next.ask,
-                next.owner,
-                next.backup,
-                next.evidence_stage as u8
-            ],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('railroad_alert', ?1, ?2)",
-            params![format!("Urgent 24h Railroad Loop launched: {}", next.title), Utc::now().to_rfc3339()],
-        )?;
-        Ok(next)
+
+        self.with_tx(|tx| {
+            let max_num: u32 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(loop_number), 0) FROM mobius_loops",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let next = MobiusLoop {
+                id: uuid::Uuid::new_v4().to_string(),
+                campaign_id: camp_id,
+                loop_number: max_num + 1,
+                title: title.trim().to_string(),
+                rhythm: LoopRhythm::RailroadUrgent,
+                action_date: (Utc::now() + Duration::hours(24))
+                    .format("%Y-%m-%d")
+                    .to_string(),
+                ask: ask.trim().to_string(),
+                owner: owner.trim().to_string(),
+                backup: "Steward On-Call".to_string(),
+                evidence_stage: EvidenceStage::Submitted,
+                status: "active".to_string(),
+                twist_asked: None,
+                twist_response: None,
+                twist_learned: None,
+                next_check_date: None,
+            };
+            tx.execute(
+                "INSERT INTO mobius_loops (id, campaign_id, loop_number, title, rhythm, action_date, ask, owner, backup, evidence_stage, status)
+                 VALUES (?1, ?2, ?3, ?4, 'railroad_urgent', ?5, ?6, ?7, ?8, ?9, 'active')",
+                params![
+                    next.id,
+                    next.campaign_id,
+                    next.loop_number,
+                    next.title,
+                    next.action_date,
+                    next.ask,
+                    next.owner,
+                    next.backup,
+                    next.evidence_stage as u8
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('railroad_alert', ?1, ?2)",
+                params![format!("loop_id={}", next.id), Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(next)
+        })
     }
 
-    pub fn twist_close_loop(&self, loop_id: &str, input: &MobiusTwistInput) -> Result<MobiusLoop, String> {
+    pub fn twist_close_loop(
+        &self,
+        loop_id: &str,
+        input: &MobiusTwistInput,
+    ) -> Result<MobiusLoop, String> {
         let mut loops = self.list_loops().map_err(|e| e.to_string())?;
         let current = loops
             .iter_mut()
             .find(|l| l.id == loop_id)
             .ok_or_else(|| "Loop not found".to_string())?;
-        let next = close_loop_and_spawn_next(current, input, Utc::now()).map_err(|e| e.to_string())?;
+        let next = close_loop_and_spawn_next(current, input, Utc::now())
+            .map_err(|e| e.to_string())?;
 
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "UPDATE mobius_loops SET status = 'closed', evidence_stage = ?1, twist_asked = ?2, twist_response = ?3, twist_learned = ?4, next_check_date = ?5 WHERE id = ?6",
-            params![
-                current.evidence_stage as u8,
-                current.twist_asked,
-                current.twist_response,
-                current.twist_learned,
-                current.next_check_date,
-                current.id
-            ],
-        ).map_err(|e| e.to_string())?;
+        self.with_tx(|tx| {
+            let changed = tx
+                .execute(
+                    "UPDATE mobius_loops SET status = 'closed', evidence_stage = ?1, twist_asked = ?2, twist_response = ?3, twist_learned = ?4, next_check_date = ?5 WHERE id = ?6 AND status = 'active'",
+                    params![
+                        current.evidence_stage as u8,
+                        current.twist_asked,
+                        current.twist_response,
+                        current.twist_learned,
+                        current.next_check_date,
+                        current.id
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            if changed == 0 {
+                return Err("Loop is already closed".to_string());
+            }
 
-        let rhythm_s = serde_json::to_string(&next.rhythm).unwrap_or_else(|_| "\"steady\"".into());
-        c.execute(
-            "INSERT INTO mobius_loops (id, campaign_id, loop_number, title, rhythm, action_date, ask, owner, backup, evidence_stage, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'active')",
-            params![
-                next.id,
-                next.campaign_id,
-                next.loop_number,
-                next.title,
-                rhythm_s.trim_matches('"'),
-                next.action_date,
-                next.ask,
-                next.owner,
-                next.backup,
-                next.evidence_stage as u8
-            ],
-        ).map_err(|e| e.to_string())?;
-        Ok(next)
+            let rhythm_s = serde_json::to_string(&next.rhythm)
+                .unwrap_or_else(|_| "\"steady\"".into());
+            tx.execute(
+                "INSERT INTO mobius_loops (id, campaign_id, loop_number, title, rhythm, action_date, ask, owner, backup, evidence_stage, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'active')",
+                params![
+                    next.id,
+                    next.campaign_id,
+                    next.loop_number,
+                    next.title,
+                    rhythm_s.trim_matches('"'),
+                    next.action_date,
+                    next.ask,
+                    next.owner,
+                    next.backup,
+                    next.evidence_stage as u8
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(next)
+        })
     }
 
-    pub fn create_single_use_invite(&self, target_ring: u8, created_by: &str) -> rusqlite::Result<(String, String)> {
-        let code = format!("VOUCH-{}", uuid::Uuid::new_v4().to_string()[..8].to_uppercase());
-        let exp = (Utc::now() + Duration::minutes(10)).to_rfc3339();
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "INSERT INTO invites (code, target_ring, created_by, expires_at, used) VALUES (?1, ?2, ?3, ?4, 0)",
-            params![code, target_ring.clamp(2, 4), created_by, exp],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('invite_created', ?1, ?2)",
-            params![format!("10-min single-use invite {} for Ring {} by {}", code, target_ring, created_by), Utc::now().to_rfc3339()],
-        )?;
-        Ok((code, exp))
-    }
+    // ---------- Signed Single-Use Invites ----------
 
-    pub fn add_pulse(&self, pulse: &PulseCheckin) -> Result<(), String> {
-        pulse.validate().map_err(|e| e.to_string())?;
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "INSERT INTO pulse_checkins (id, person_handle, workload, readiness, rest_switch, need_backup, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                pulse.id,
-                pulse.person_handle,
-                pulse.workload,
-                pulse.readiness,
-                pulse.rest_switch as i32,
-                pulse.need_backup as i32,
-                pulse.created_at
-            ],
-        ).map_err(|e| e.to_string())?;
-        if pulse.rest_switch {
-            let _ = c.execute(
-                "UPDATE people SET rest_mode = 1 WHERE handle_or_name = ?1",
-                params![pulse.person_handle],
-            );
+    pub fn create_single_use_invite(
+        &self,
+        target_ring: TrustRing,
+        creator_person_id: &str,
+        creator_ring: TrustRing,
+    ) -> Result<(String, String), String> {
+        if target_ring > creator_ring {
+            return Err("Cannot mint an invite higher than your own trust ring".to_string());
         }
-        Ok(())
+        let jti = uuid::Uuid::new_v4().to_string();
+        let exp_dt = Utc::now() + Duration::minutes(10);
+        let exp_unix = exp_dt.timestamp();
+        let payload = format!("v1|{}|{}|exp={}", jti, target_ring as u8, exp_unix);
+        let token = sign_token(&self.master_key, &payload).map_err(|e| e.to_string())?;
+        let token_hash = sha256_bytes(&token);
+        let exp_iso = exp_dt.to_rfc3339();
+
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO invites (code, code_hash, target_ring, created_by, expires_at, used)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                params![jti, token_hash, target_ring as u8, creator_person_id, exp_iso],
+            )
+            .map_err(|e| e.to_string())?;
+            // Log only the invite jti and creator_person_id — never the plaintext invite token
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('invite_created', ?1, ?2)",
+                params![
+                    format!("jti={} ring={} by={}", jti, target_ring as u8, creator_person_id),
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok((token, exp_iso))
+        })
+    }
+
+    pub fn redeem_invite(
+        &self,
+        token: &str,
+        handle: &str,
+        district: &str,
+    ) -> Result<(String, TrustRing), String> {
+        let payload = verify_token(&self.master_key, token)
+            .map_err(|_| "Invalid or expired invite token".to_string())?;
+        let parts: Vec<&str> = payload.split('|').collect();
+        if parts.len() != 4 || parts[0] != "v1" {
+            return Err("Malformed invite payload".to_string());
+        }
+        let jti = parts[1];
+        let ring_u: u8 = parts[2]
+            .parse()
+            .map_err(|_| "Invalid invite ring".to_string())?;
+        let ring = TrustRing::try_from(ring_u).map_err(|e| e.to_string())?;
+        let token_hash = sha256_bytes(token);
+        let now_iso = Utc::now().to_rfc3339();
+
+        let person_id = self.with_tx(|tx| {
+            let updated = tx
+                .execute(
+                    "UPDATE invites SET used = 1 WHERE code = ?1 AND code_hash = ?2 AND used = 0 AND expires_at > ?3",
+                    params![jti, token_hash, now_iso],
+                )
+                .map_err(|e| e.to_string())?;
+            if updated != 1 {
+                return Err("Invite already used or expired".to_string());
+            }
+
+            let pid = uuid::Uuid::new_v4().to_string();
+            let safe_handle = if handle.trim().is_empty() {
+                generate_anonymous_codename(random_u64())
+            } else {
+                handle.trim().to_string()
+            };
+            let enc = encrypt_field_aad(
+                &self.master_key,
+                &format!("people.contact_enc|{pid}"),
+                "",
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                 VALUES (?1, ?2, ?3, ?4, 'Signed-Invite', 'with_us', ?5, 0.0, 0)",
+                params![pid, safe_handle, enc, ring_u, district.trim()],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('invite_redeemed', ?1, ?2)",
+                params![format!("jti={} person_id={} ring={}", jti, pid, ring_u), now_iso],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(pid)
+        })?;
+
+        let session_token = self.create_session_for_person(&person_id)?;
+        Ok((session_token, ring))
+    }
+
+    // ---------- Pulses & Testimony ----------
+
+    pub fn add_pulse(&self, pulse: &PulseCheckin, person_id: &str) -> Result<(), String> {
+        pulse.validate().map_err(|e| e.to_string())?;
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO pulse_checkins (id, person_handle, workload, readiness, rest_switch, need_backup, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    pulse.id,
+                    pulse.person_handle,
+                    pulse.workload,
+                    pulse.readiness,
+                    pulse.rest_switch as i32,
+                    pulse.need_backup as i32,
+                    pulse.created_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE people SET rest_mode = ?1 WHERE id = ?2",
+                params![pulse.rest_switch as i32, person_id],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
     }
 
     pub fn list_pulses(&self) -> rusqlite::Result<Vec<PulseCheckin>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c.prepare(
             "SELECT id, person_handle, workload, readiness, rest_switch, need_backup, created_at FROM pulse_checkins ORDER BY created_at DESC LIMIT 20",
         )?;
@@ -1136,73 +1961,165 @@ impl PodDb {
         rows.collect()
     }
 
-    pub fn log_testimony(&self, speaker: &str) -> rusqlite::Result<usize> {
-        let c = self.conn.lock().unwrap();
-        c.execute("UPDATE org_state SET testimonies_logged = testimonies_logged + 1 WHERE id = 1", [])?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('testimony_logged', ?1, ?2)",
-            params![format!("Public testimony logged by {}", speaker), Utc::now().to_rfc3339()],
-        )?;
-        let count: usize = c.query_row("SELECT testimonies_logged FROM org_state WHERE id = 1", [], |r| r.get(0))?;
-        Ok(count)
+    pub fn log_testimony(&self, actor_person_id: &str) -> Result<usize, String> {
+        self.with_tx(|tx| {
+            tx.execute(
+                "UPDATE org_state SET testimonies_logged = testimonies_logged + 1 WHERE id = 1",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('testimony_logged', ?1, ?2)",
+                params![format!("actor={}", actor_person_id), Utc::now().to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            let count: usize = tx
+                .query_row(
+                    "SELECT testimonies_logged FROM org_state WHERE id = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(count)
+        })
     }
 
     pub fn testimonies_count(&self) -> rusqlite::Result<usize> {
-        let c = self.conn.lock().unwrap();
-        c.query_row("SELECT testimonies_logged FROM org_state WHERE id = 1", [], |r| r.get(0))
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        c.query_row(
+            "SELECT testimonies_logged FROM org_state WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
     }
 
-    pub fn request_export_approval(&self, steward_name: &str) -> rusqlite::Result<(usize, bool)> {
-        let c = self.conn.lock().unwrap();
-        c.execute("UPDATE org_state SET export_approvals = export_approvals + 1 WHERE id = 1", [])?;
-        let count: usize = c.query_row("SELECT export_approvals FROM org_state WHERE id = 1", [], |r| r.get(0))?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('export_approval', ?1, ?2)",
-            params![format!("Steward {} tapped approve export ({}/2)", steward_name, count.min(2)), Utc::now().to_rfc3339()],
-        )?;
-        let unlocked = count >= 2;
-        if unlocked {
-            c.execute("UPDATE org_state SET export_approvals = 0 WHERE id = 1", [])?;
-        }
-        Ok((count.min(2), unlocked))
+    // ---------- 2-Steward Distinct-Actor Export Approval ----------
+
+    pub fn request_export_approval(
+        &self,
+        steward_person_id: &str,
+    ) -> Result<(usize, bool), String> {
+        let cutoff = (Utc::now() - Duration::minutes(15)).to_rfc3339();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            // Expire stale approvals older than 15 minutes
+            tx.execute(
+                "DELETE FROM export_approvals WHERE created_at < ?1",
+                params![cutoff],
+            )
+            .map_err(|e| e.to_string())?;
+
+            tx.execute(
+                "INSERT OR IGNORE INTO export_approvals (request_id, steward_person_id, created_at)
+                 VALUES ('active', ?1, ?2)",
+                params![steward_person_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+
+            let count: usize = tx
+                .query_row(
+                    "SELECT COUNT(DISTINCT steward_person_id) FROM export_approvals WHERE request_id = 'active'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('export_approval', ?1, ?2)",
+                params![
+                    format!("steward={} approvals={}/2", steward_person_id, count.min(2)),
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+
+            let unlocked = count >= 2;
+            if unlocked {
+                tx.execute(
+                    "DELETE FROM export_approvals WHERE request_id = 'active'",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok((count.min(2), unlocked))
+        })
     }
 
-    pub fn list_ring3_briefs_for_viewer(&self, viewer: &str) -> rusqlite::Result<Vec<serde_json::Value>> {
-        let c = self.conn.lock().unwrap();
-        let mut stmt = c.prepare("SELECT id, title, body_enc, canary_slot, canary_variants_json, hold_to_view, expires_at FROM ring3_briefs")?;
-        let rows = stmt.query_map([], |r| {
-            let enc: String = r.get(2)?;
-            let body_template = decrypt_field(&self.master_key, &enc).unwrap_or_default();
-            let vars_json: String = r.get(4)?;
+    // ---------- Ring 3 Briefs (Expiry Enforced + Keyed Canary Hidden from Viewer) ----------
+
+    pub fn list_ring3_briefs_for_viewer(
+        &self,
+        viewer_person_id: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        let now = Utc::now().to_rfc3339();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT id, title, body_enc, canary_slot, canary_variants_json, hold_to_view, expires_at
+                 FROM ring3_briefs WHERE expires_at > ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![now], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i32>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, title, enc, canary_slot, vars_json, hold, expires_at) =
+                row.map_err(|e| e.to_string())?;
+            let aad = format!("ring3_briefs.body_enc|{id}");
+            let body_template = decrypt_field_aad(&self.master_key, &aad, &enc)
+                .map_err(|_| format!("Failed to decrypt Ring 3 brief {id}"))?;
             let variants: Vec<String> = serde_json::from_str(&vars_json).unwrap_or_default();
-            let hold: i32 = r.get(5)?;
             let brief = Ring3Brief {
-                id: r.get(0)?,
-                title: r.get(1)?,
+                id: id.clone(),
+                title,
                 body_template,
-                canary_slot: r.get(3)?,
+                canary_slot,
                 canary_variants: variants,
                 hold_to_view: hold != 0,
-                expires_at: r.get(6)?,
+                expires_at,
             };
-            let (rendered, canary_used) = brief.render_for_viewer(viewer);
-            Ok(serde_json::json!({
+            let rendered = if brief.canary_variants.is_empty() {
+                brief.body_template.clone()
+            } else {
+                let idx = canary_variant_index(
+                    &self.master_key,
+                    &brief.id,
+                    viewer_person_id,
+                    brief.canary_variants.len(),
+                );
+                brief
+                    .body_template
+                    .replace(&brief.canary_slot, &brief.canary_variants[idx])
+            };
+            // Never return canary_variant or false native_enforcement claims in the viewer response
+            out.push(serde_json::json!({
                 "id": brief.id,
                 "title": brief.title,
                 "rendered_body": rendered,
-                "canary_variant": canary_used,
-                "watermark": format!("CONFIDENTIAL • {} • {}", viewer, Utc::now().format("%Y-%m-%d %H:%M UTC")),
+                "watermark": format!("CONFIDENTIAL • {} • {}", viewer_person_id, Utc::now().format("%Y-%m-%d %H:%M UTC")),
                 "hold_to_view": brief.hold_to_view,
-                "expires_at": brief.expires_at,
-                "native_enforcement": "Android: FLAG_SECURE blackout | iOS: userDidTakeScreenshotNotification quiet 2-Steward alert"
-            }))
-        })?;
-        rows.collect()
+                "expires_at": brief.expires_at
+            }));
+        }
+        Ok(out)
     }
 
     pub fn list_audit_log(&self) -> rusqlite::Result<Vec<serde_json::Value>> {
-        let c = self.conn.lock().unwrap();
-        let mut stmt = c.prepare("SELECT id, event_type, detail, created_at FROM audit_log ORDER BY id DESC LIMIT 25")?;
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c.prepare(
+            "SELECT id, event_type, detail, created_at FROM audit_log ORDER BY id DESC LIMIT 25",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(serde_json::json!({
                 "id": r.get::<_, i64>(0)?,
@@ -1214,13 +2131,47 @@ impl PodDb {
         rows.collect()
     }
 
-    pub fn generate_split_key_shares(&self) -> Vec<String> {
-        split_master_key_2_of_3(&self.master_key)
+    pub fn generate_split_key_shares(&self, actor_person_id: &str) -> Result<Vec<String>, String> {
+        let shares = split_master_key_2_of_3(&self.master_key);
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        c.execute(
+            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('KEY_SHARES_ISSUED', ?1, ?2)",
+            params![format!("actor={}", actor_person_id), Utc::now().to_rfc3339()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(shares)
     }
 
+    /// Verify 2+ Shamir shares against this DB's stored `org_state.key_check`.
+    pub fn verify_recovery_shares(&self, shares: &[String]) -> Result<bool, String> {
+        let recovered = recover_master_key(shares).map_err(|e| e.to_string())?;
+        let kcv: Option<String> = {
+            let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+            c.query_row(
+                "SELECT key_check FROM org_state WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten()
+        };
+        let Some(kcv) = kcv else {
+            return Err("No key_check value present in database".to_string());
+        };
+        let ok = decrypt_field_aad(&recovered, "org_state.key_check|1", &kcv)
+            .map(|pt| pt == "kcv-v1")
+            .unwrap_or(false);
+        Ok(ok)
+    }
+
+    // ---------- Staging Areas & Walk Optimization ----------
+
     pub fn list_staging_areas(&self) -> rusqlite::Result<Vec<StagingArea>> {
-        let c = self.conn.lock().unwrap();
-        let mut stmt = c.prepare("SELECT id, name, address, lat, lng, hours, supplies, captain FROM staging_areas")?;
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c.prepare(
+            "SELECT id, name, address, lat, lng, hours, supplies, captain FROM staging_areas",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok(StagingArea {
                 id: r.get(0)?,
@@ -1236,59 +2187,82 @@ impl PodDb {
         rows.collect()
     }
 
-    pub fn add_staging_area(&self, sa: StagingArea) -> rusqlite::Result<StagingArea> {
-        let c = self.conn.lock().unwrap();
+    pub fn add_staging_area(&self, sa: StagingArea) -> Result<StagingArea, String> {
+        if !(-90.0..=90.0).contains(&sa.lat) || !(-180.0..=180.0).contains(&sa.lng) {
+            return Err("Invalid latitude/longitude".to_string());
+        }
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         c.execute(
             "INSERT INTO staging_areas (id, name, address, lat, lng, hours, supplies, captain)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![sa.id, sa.name, sa.address, sa.lat, sa.lng, sa.hours, sa.supplies, sa.captain],
-        )?;
+            params![
+                sa.id, sa.name, sa.address, sa.lat, sa.lng, sa.hours, sa.supplies, sa.captain
+            ],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(sa)
     }
 
-    pub fn optimize_walk_route(&self, route_id: &str) -> rusqlite::Result<Vec<WalkStop>> {
-        let routes = self.list_walk_routes()?;
+    pub fn optimize_walk_route(&self, route_id: &str) -> Result<Vec<WalkStop>, String> {
+        let routes = self.list_walk_routes().map_err(|e| e.to_string())?;
         let target = routes
             .into_iter()
             .find(|r| r.id == route_id)
             .map(|r| optimize_walk_stops(&r.stops))
             .unwrap_or_default();
-        let c = self.conn.lock().unwrap();
-        for s in &target {
-            c.execute(
-                "UPDATE walk_stops SET stop_order = ?1 WHERE id = ?2 AND route_id = ?3",
-                params![s.order, s.id, route_id],
-            )?;
-        }
-        Ok(target)
+        self.with_tx(|tx| {
+            for s in &target {
+                tx.execute(
+                    "UPDATE walk_stops SET stop_order = ?1 WHERE id = ?2 AND route_id = ?3",
+                    params![s.order, s.id, route_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(target)
+        })
     }
 
-    pub fn reorder_walk_stop(&self, route_id: &str, stop_id: &str, delta: i32) -> rusqlite::Result<()> {
-        let routes = self.list_walk_routes()?;
+    pub fn reorder_walk_stop(
+        &self,
+        route_id: &str,
+        stop_id: &str,
+        delta: i32,
+    ) -> Result<(), String> {
+        let clamped_delta = delta.clamp(-1, 1) as isize;
+        let routes = self.list_walk_routes().map_err(|e| e.to_string())?;
         let mut stops = routes
             .into_iter()
             .find(|r| r.id == route_id)
             .map(|r| r.stops)
             .unwrap_or_default();
+        if stops.is_empty() {
+            return Ok(());
+        }
         if let Some(pos) = stops.iter().position(|s| s.id == stop_id) {
-            let new_pos = (pos as i32 + delta).clamp(0, (stops.len() as i32) - 1) as usize;
+            let max_idx = stops.len() - 1;
+            let new_pos = pos.saturating_add_signed(clamped_delta).min(max_idx);
             if new_pos != pos {
                 let item = stops.remove(pos);
                 stops.insert(new_pos, item);
-                let c = self.conn.lock().unwrap();
-                for (i, s) in stops.iter().enumerate() {
-                    c.execute(
-                        "UPDATE walk_stops SET stop_order = ?1 WHERE id = ?2",
-                        params![(i + 1) as u32, s.id],
-                    )?;
-                }
+                self.with_tx(|tx| {
+                    for (i, s) in stops.iter().enumerate() {
+                        tx.execute(
+                            "UPDATE walk_stops SET stop_order = ?1 WHERE id = ?2",
+                            params![(i + 1) as u32, s.id],
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                })?;
             }
         }
         Ok(())
     }
 
+    // ---------- Activity Notes ----------
+
     pub fn list_active_notes(&self) -> rusqlite::Result<Vec<serde_json::Value>> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c.prepare(
             "SELECT id, category, message, author, lat, lng, created_at FROM activity_notes WHERE active = 1 ORDER BY created_at DESC",
         )?;
@@ -1313,24 +2287,42 @@ impl PodDb {
         author: &str,
         lat: Option<f64>,
         lng: Option<f64>,
-    ) -> rusqlite::Result<String> {
+        actor_person_id: &str,
+    ) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().to_string();
-        let c = self.conn.lock().unwrap();
-        c.execute(
-            "INSERT INTO activity_notes (id, category, message, author, lat, lng, active, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
-            params![id, category, message, author, lat, lng, Utc::now().to_rfc3339()],
-        )?;
-        c.execute(
-            "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('activity_note', ?1, ?2)",
-            params![format!("[{}] {} ({})", category, message, author), Utc::now().to_rfc3339()],
-        )?;
-        Ok(id)
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO activity_notes (id, category, message, author, lat, lng, active, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+                params![
+                    id,
+                    category.trim(),
+                    message.trim(),
+                    author.trim(),
+                    lat,
+                    lng,
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('activity_note', ?1, ?2)",
+                params![
+                    format!("actor={} note_id={} cat={}", actor_person_id, id, category.trim()),
+                    Utc::now().to_rfc3339()
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(id)
+        })
     }
 
     pub fn resolve_activity_note(&self, note_id: &str) -> rusqlite::Result<()> {
-        let c = self.conn.lock().unwrap();
-        c.execute("UPDATE activity_notes SET active = 0 WHERE id = ?1", params![note_id])?;
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        c.execute(
+            "UPDATE activity_notes SET active = 0 WHERE id = ?1",
+            params![note_id],
+        )?;
         Ok(())
     }
 }

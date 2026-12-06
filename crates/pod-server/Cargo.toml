@@ -6,15 +6,21 @@ license.workspace = true
 
 [dependencies]
 axum = { workspace = true }
+base64 = { workspace = true }
 chrono = { workspace = true }
 core-domain = { path = "../core-domain" }
 crypto-vault = { path = "../crypto-vault" }
 pdf-kit = { path = "../pdf-kit" }
+rand = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true }
+tower-http = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -1,7 +1,10 @@
-use chrono::{DateTime, Duration, Utc};
+use std::net::IpAddr;
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sha2_lite_hash::fnv1a64;
 use thiserror::Error;
+use url::{Host, Url};
 
 mod sha2_lite_hash {
     /// Deterministic 64-bit FNV-1a hash for Canary phrasing index selection.
@@ -28,8 +31,16 @@ pub enum DomainError {
     InvalidReadiness,
     #[error("Cannot promote or demote to invalid trust ring")]
     InvalidTrustRing,
+    #[error("Invalid evidence stage (must be 1..=5)")]
+    InvalidEvidenceStage,
     #[error("Public safety feed URL must be a valid public https:// URL")]
     InvalidPublicFeedUrl,
+    #[error("501(c)(3) charity mode cannot use candidate electioneering language")]
+    CharityElectioneeringTextForbidden,
+    #[error("Only an active loop can be closed")]
+    LoopAlreadyClosed,
+    #[error("Invalid date format (expected YYYY-MM-DD)")]
+    InvalidDateFormat,
 }
 
 /// Organization tax/legal operating mode.
@@ -55,12 +66,34 @@ pub enum TargetKind {
     PartyCommittee,
 }
 
-/// Enforces the hard 501(c)(3) nonpartisan boundary.
+/// Enforces the hard 501(c)(3) nonpartisan boundary on target categories.
 pub fn validate_target_for_mode(mode: OrgMode, kind: TargetKind) -> Result<(), DomainError> {
     if mode == OrgMode::Charity501c3
         && matches!(kind, TargetKind::Candidate | TargetKind::PartyCommittee)
     {
         return Err(DomainError::CharityCandidateTargetForbidden);
+    }
+    Ok(())
+}
+
+/// Screens campaign/loop free text in 501(c)(3) mode for explicit candidate electioneering phrases.
+pub fn validate_c3_text_nonpartisan(mode: OrgMode, text: &str) -> Result<(), DomainError> {
+    if mode != OrgMode::Charity501c3 {
+        return Ok(());
+    }
+    let lower = format!(" {} ", text.to_ascii_lowercase());
+    const BLOCKED_PHRASES: [&str; 8] = [
+        " elect ",
+        " re-elect ",
+        " reelect ",
+        " defeat ",
+        " vote for ",
+        " vote against ",
+        " endorse ",
+        " candidate ",
+    ];
+    if BLOCKED_PHRASES.iter().any(|p| lower.contains(p)) {
+        return Err(DomainError::CharityElectioneeringTextForbidden);
     }
     Ok(())
 }
@@ -138,7 +171,7 @@ impl TryFrom<u8> for EvidenceStage {
             3 => Ok(EvidenceStage::Acknowledged),
             4 => Ok(EvidenceStage::OfficialVote),
             5 => Ok(EvidenceStage::EnforcedInRealLife),
-            _ => Ok(EvidenceStage::Rehearsal),
+            _ => Err(DomainError::InvalidEvidenceStage),
         }
     }
 }
@@ -279,34 +312,83 @@ pub struct OrgPod {
     pub members: Vec<String>,
 }
 
-/// Validate that a user-submitted public safety feed URL is a public https:// URL.
+/// Returns true only if `ip` is a globally routable public IP address.
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || a == 0
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80
+                || (seg0 == 0x0064 && v6.segments()[1] == 0xff9b))
+        }
+    }
+}
+
+/// Validate that a user-submitted public safety feed URL is a public https:// DNS URL
+/// with no embedded credentials, no private/reserved hosts, and no HTML/attribute breakouts.
 pub fn validate_public_feed_url(url: &str) -> Result<(), DomainError> {
     let trimmed = url.trim();
     if trimmed.is_empty()
         || trimmed.len() > 300
-        || !trimmed.starts_with("https://")
-        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '"' | '\'' | '<' | '>' | '`' | '{' | '}' | '\\')
+        })
     {
         return Err(DomainError::InvalidPublicFeedUrl);
     }
-    let host_part = trimmed
-        .trim_start_matches("https://")
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let blocked = [
-        "localhost",
-        "127.",
-        "10.",
-        "192.168.",
-        "169.254.",
-        "[::1]",
-    ];
-    if host_part.is_empty() || blocked.iter().any(|b| host_part.starts_with(b)) {
+    let parsed = Url::parse(trimmed).map_err(|_| DomainError::InvalidPublicFeedUrl)?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some_and(|p| p != 443)
+    {
         return Err(DomainError::InvalidPublicFeedUrl);
     }
-    Ok(())
+    // Reject curl globbing brackets anywhere in path/query/fragment
+    if parsed.path().contains('[')
+        || parsed.path().contains(']')
+        || parsed.query().is_some_and(|q| q.contains('[') || q.contains(']'))
+    {
+        return Err(DomainError::InvalidPublicFeedUrl);
+    }
+    match parsed.host() {
+        Some(Host::Domain(d)) => {
+            let dl = d.trim_end_matches('.').to_ascii_lowercase();
+            if dl.is_empty()
+                || !dl.contains('.')
+                || dl == "localhost"
+                || dl.ends_with(".localhost")
+                || dl.ends_with(".local")
+                || dl.ends_with(".internal")
+            {
+                return Err(DomainError::InvalidPublicFeedUrl);
+            }
+            Ok(())
+        }
+        Some(Host::Ipv4(_)) | Some(Host::Ipv6(_)) | None => Err(DomainError::InvalidPublicFeedUrl),
+    }
 }
 
 /// Swappable Local Pack (zero hard-coded towns in Rust).
@@ -424,6 +506,9 @@ pub fn close_loop_and_spawn_next(
     input: &MobiusTwistInput,
     now: DateTime<Utc>,
 ) -> Result<MobiusLoop, DomainError> {
+    if current.status != "active" {
+        return Err(DomainError::LoopAlreadyClosed);
+    }
     if input.asked.trim().is_empty() {
         return Err(DomainError::MissingTwistField("asked"));
     }
@@ -438,6 +523,9 @@ pub fn close_loop_and_spawn_next(
     }
     if input.next_check_date.trim().is_empty() {
         return Err(DomainError::MissingTwistField("next_check_date"));
+    }
+    if NaiveDate::parse_from_str(input.next_check_date.trim(), "%Y-%m-%d").is_err() {
+        return Err(DomainError::InvalidDateFormat);
     }
 
     current.status = "closed".to_string();
@@ -610,11 +698,12 @@ pub fn optimize_walk_stops(stops: &[WalkStop]) -> Vec<WalkStop> {
 }
 
 /// Generate a nature-word + 3-digit anonymous codename (e.g. "Oak-482").
+/// Uses independent bits of `seed` for the word and number so all 9,000 combinations are reachable.
 pub fn generate_anonymous_codename(seed: u64) -> String {
     const WORDS: [&str; 10] = [
         "Oak", "Cedar", "Maple", "Pine", "Birch", "River", "Harbor", "Meadow", "Brook", "Linden",
     ];
-    let word = WORDS[(seed as usize) % WORDS.len()];
+    let word = WORDS[((seed >> 16) as usize) % WORDS.len()];
     let num = (seed % 900) + 100;
     format!("{word}-{num}")
 }
@@ -778,11 +867,23 @@ mod tests {
     }
 
     #[test]
-    fn validate_public_feed_url_blocks_http_and_private_hosts() {
+    fn validate_public_feed_url_blocks_http_private_userinfo_ipv6_and_xss_chars() {
         assert!(validate_public_feed_url("https://511ny.org").is_ok());
+        assert!(validate_public_feed_url("https://10.example.org/feed").is_ok());
         assert!(validate_public_feed_url("http://511ny.org").is_err());
         assert!(validate_public_feed_url("https://localhost:8080/feed").is_err());
         assert!(validate_public_feed_url("https://127.0.0.1/feed").is_err());
         assert!(validate_public_feed_url("https://192.168.1.10/feed").is_err());
+        assert!(validate_public_feed_url("https://172.16.0.1/feed").is_err());
+        assert!(validate_public_feed_url("https://100.64.0.1/feed").is_err());
+        assert!(validate_public_feed_url("https://0.0.0.0/feed").is_err());
+        assert!(validate_public_feed_url("https://[::1]/feed").is_err());
+        assert!(validate_public_feed_url("https://[::ffff:127.0.0.1]/feed").is_err());
+        assert!(validate_public_feed_url("https://[fe80::1]/feed").is_err());
+        assert!(validate_public_feed_url("https://ok@127.0.0.1/feed").is_err());
+        assert!(validate_public_feed_url("https://user:pass@example.com/feed").is_err());
+        assert!(validate_public_feed_url("https://2130706433/feed").is_err());
+        assert!(validate_public_feed_url("https://evil.com/\"onclick=\"x").is_err());
+        assert!(validate_public_feed_url("https://example.com/[1-10]").is_err());
     }
 }

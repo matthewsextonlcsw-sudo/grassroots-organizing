@@ -2,13 +2,14 @@ use core_domain::{
     compass_bearing_label, estimate_walk_minutes, haversine_meters, CampaignSeed, LocalPack,
     MobiusLoop, OrgMode, StagingArea, Stance, WalkRoute,
 };
-use sha2::{Digest, Sha256};
+use qrcode::{render::svg, EcLevel, QrCode};
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 const PRINT_CSS: &str = r#"
@@ -38,51 +39,22 @@ fn toolbar_html(title: &str) -> String {
     )
 }
 
-/// Generates a deterministic, scannable-style matrix SVG with finder squares representing the check-in URL.
+/// Generates a real, ISO/IEC 18004 scannable QR code SVG representing the check-in URL.
 pub fn render_qr_svg(url: &str, size_px: u32) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(url.as_bytes());
-    let digest = hasher.finalize();
-    let n = 21usize;
-    let mut rects = String::new();
-
-    let is_finder = |r: usize, c: usize| -> Option<bool> {
-        let corners = [(0usize, 0usize), (0, n - 7), (n - 7, 0)];
-        for (cr, cc) in corners {
-            if r >= cr && r < cr + 7 && c >= cc && c < cc + 7 {
-                let lr = r - cr;
-                let lc = c - cc;
-                let on = lr == 0
-                    || lr == 6
-                    || lc == 0
-                    || lc == 6
-                    || ((2..=4).contains(&lr) && (2..=4).contains(&lc));
-                return Some(on);
-            }
-        }
-        None
-    };
-
-    for r in 0..n {
-        for c in 0..n {
-            let filled = if let Some(f) = is_finder(r, c) {
-                f
-            } else {
-                let idx = r * n + c;
-                let byte = digest[idx % digest.len()];
-                ((byte >> (idx % 8)) & 1) == 1
-            };
-            if filled {
-                rects.push_str(&format!(r##"<rect x="{}" y="{}" width="1" height="1" fill="#1b1a18"/>"##, c, r));
-            }
-        }
+    match QrCode::with_error_correction_level(url.as_bytes(), EcLevel::M) {
+        Ok(code) => code
+            .render::<svg::Color<'_>>()
+            .min_dimensions(size_px, size_px)
+            .max_dimensions(size_px, size_px)
+            .quiet_zone(true)
+            .dark_color(svg::Color("#1b1a18"))
+            .light_color(svg::Color("#ffffff"))
+            .build(),
+        Err(_) => format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{s}" height="{s}"><text x="8" y="24" font-size="12">QR unavailable</text></svg>"#,
+            s = size_px
+        ),
     }
-
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 23 23" width="{s}" height="{s}" style="background:#fff;border:1px solid #d6cfc4;border-radius:8px;">{rects}</svg>"#,
-        s = size_px,
-        rects = rects
-    )
 }
 
 /// Codex-inspired 1-page printable Grassroots Action Sheet populated from the active Mobius loop.
@@ -388,7 +360,7 @@ pub struct ImpactMetrics {
     pub total_hours: f32,
     pub testimonies_logged: usize,
     pub loops_completed: usize,
-    pub avg_readiness: f32,
+    pub avg_readiness: Option<f32>,
     pub on_the_fence_count: usize,
 }
 
@@ -397,21 +369,26 @@ pub fn render_impact_report_html(pack: &LocalPack, metrics: &ImpactMetrics) -> S
     let tax_notice = if pack.org_mode == OrgMode::Charity501c3 && !pack.ein_verified {
         r#"<div class="warn"><strong>Verification Note:</strong> 501(c)(3) status / EIN has not yet been marked verified in org settings. Do not print "tax-deductible" on donor materials until the IRS letter is on file.</div>"#
     } else if pack.org_mode == OrgMode::Charity501c3 {
-        r#"<div class="box" style="margin-top:10px;"><strong>Compliance Mode:</strong> Verified 501(c)(3) Nonpartisan Mode &mdash; candidate/party fields disabled.</div>"#
+        r#"<div class="box" style="margin-top:10px;"><strong>Compliance Mode:</strong> 501(c)(3) Nonpartisan Mode (EIN verification recorded by org steward) &mdash; candidate/party fields disabled.</div>"#
     } else {
-        ""
+        r#"<div class="warn"><strong>Tax Status Notice:</strong> This organization is not operating in 501(c)(3) charity mode. Contributions are not tax-deductible as charitable donations.</div>"#
     };
 
     let civic_block = if pack.civic_credit_enabled {
         format!(
-            r#"<div class="box"><strong>Civic Credit / Volunteer Hours Logged</strong>{:.1} verified hours across participants (anonymized)</div>"#,
+            r#"<div class="box"><strong>Civic Credit / Volunteer Hours Logged</strong>{:.1} logged hours across participants (anonymized)</div>"#,
             metrics.total_hours
         )
     } else {
         format!(
-            r#"<div class="box"><strong>Volunteer Hours Logged</strong>{:.1} hours across shifts &amp; hearings</div>"#,
+            r#"<div class="box"><strong>Volunteer Hours Logged</strong>{:.1} logged hours across shifts &amp; hearings</div>"#,
             metrics.total_hours
         )
+    };
+
+    let readiness_str = match metrics.avg_readiness {
+        Some(r) => format!("{r:.1}/5.0 readiness"),
+        None => "— (no pulses logged yet)".to_string(),
     };
 
     format!(
@@ -423,11 +400,11 @@ pub fn render_impact_report_html(pack: &LocalPack, metrics: &ImpactMetrics) -> S
   <div class="box"><strong>Participants Engaged</strong>{total} people ({repeat} returning)</div>
   <div class="box"><strong>Public Testimonies &amp; Loops</strong>{testimonies} spoken/filed &bull; {loops} Mobius loops completed</div>
   {civic}
-  <div class="box"><strong>Avg Civic Readiness &amp; Persuasion Queue</strong>{ready:.1}/5.0 readiness &bull; {fence} On-the-Fence follow-ups active</div>
+  <div class="box"><strong>Avg Civic Readiness &amp; Persuasion Queue</strong>{ready} &bull; {fence} On-the-Fence follow-ups active</div>
 </div>
 {tax}
-<h2>Verified Local Targets &amp; Allies</h2>
-<p style="font-size:13.5px;color:#57534e;">Last verified {vdate} by {vby}.</p>
+<h2>Local Targets &amp; Community Contacts</h2>
+<p style="font-size:13.5px;color:#57534e;">Last reviewed {vdate} by {vby}.</p>
 </body></html>"#,
         css = PRINT_CSS,
         bar = toolbar_html("1-Click Anonymized Impact Report"),
@@ -438,7 +415,7 @@ pub fn render_impact_report_html(pack: &LocalPack, metrics: &ImpactMetrics) -> S
         testimonies = metrics.testimonies_logged,
         loops = metrics.loops_completed,
         civic = civic_block,
-        ready = metrics.avg_readiness,
+        ready = esc(&readiness_str),
         fence = metrics.on_the_fence_count,
         tax = tax_notice,
         vdate = esc(&pack.last_verified_at),
@@ -489,12 +466,14 @@ mod tests {
                 total_hours: 30.0,
                 testimonies_logged: 3,
                 loops_completed: 2,
-                avg_readiness: 4.2,
+                avg_readiness: None,
                 on_the_fence_count: 4,
             },
         );
         assert!(html.contains("EIN has not yet been marked verified"));
-        assert!(!html.contains("gifts are tax-deductible"));
+        assert!(html.contains("no pulses logged yet"));
+        assert!(!html.contains("4.2/5.0"));
+        assert!(!html.contains("Compliance Mode:"));
     }
 
     #[test]

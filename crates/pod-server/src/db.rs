@@ -621,6 +621,94 @@ impl PodDb {
                 token_hash BLOB NOT NULL UNIQUE,
                 opted_out INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ladders (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                trigger_event TEXT NOT NULL,
+                steps_json TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ladder_queue (
+                id TEXT PRIMARY KEY,
+                ladder_id TEXT NOT NULL,
+                person_id TEXT NOT NULL,
+                step_index INTEGER NOT NULL DEFAULT 0,
+                due_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'due',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS canvass_scripts (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                nodes_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS turf_packets (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                script_id TEXT NOT NULL,
+                assigned_person_id TEXT NOT NULL,
+                packet_zk_envelope TEXT NOT NULL,
+                stop_count INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS outreach_logs (
+                id TEXT PRIMARY KEY,
+                packet_id TEXT NOT NULL,
+                target_ref TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                disposition TEXT NOT NULL,
+                notes_zk TEXT,
+                actor_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS coalitions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                local_org_label TEXT NOT NULL,
+                partner_org_label TEXT NOT NULL,
+                partner_org_pk TEXT NOT NULL,
+                partner_pod_url TEXT NOT NULL,
+                local_count INTEGER NOT NULL DEFAULT 0,
+                partner_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS coalition_checkins (
+                id TEXT PRIMARY KEY,
+                coalition_id TEXT NOT NULL,
+                choice TEXT NOT NULL,
+                zk_envelope TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS pledge_goals (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                goal_cents INTEGER NOT NULL,
+                raised_cents INTEGER NOT NULL DEFAULT 0,
+                pledge_count INTEGER NOT NULL DEFAULT 0,
+                donate_url TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS voter_file_entries (
+                id TEXT PRIMARY KEY,
+                lookup_hash TEXT NOT NULL,
+                precinct TEXT NOT NULL,
+                district TEXT NOT NULL,
+                zk_envelope TEXT,
+                imported_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sms_inbox (
+                id TEXT PRIMARY KEY,
+                direction TEXT NOT NULL,
+                thread_hash TEXT NOT NULL,
+                body_enc TEXT NOT NULL DEFAULT '',
+                zk_envelope TEXT,
+                created_at TEXT NOT NULL
             );",
         )?;
         let _ = c.execute(
@@ -3552,7 +3640,7 @@ impl PodDb {
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let stance_s =
                 serde_json::to_string(&stance).unwrap_or_else(|_| "\"on_the_fence\"".into());
-            return self.with_tx(|tx| {
+            let out = self.with_tx(|tx| {
                 let stored_handle = if pack.anonymous_mode || pack.youth_mode {
                     unique_codename(tx)?
                 } else {
@@ -3580,7 +3668,9 @@ impl PodDb {
                 )
                 .map_err(|e| e.to_string())?;
                 Ok((pid, stored_handle))
-            });
+            })?;
+            self.enroll_trigger_ladders("qr_checkin", &out.0);
+            return Ok(out);
         }
 
         if self.zk_mode && has_org_pk {
@@ -3589,7 +3679,9 @@ impl PodDb {
                     .to_string(),
             );
         }
-        self.add_checkin(handle, contact, district, stance, role_tag)
+        let res = self.add_checkin(handle, contact, district, stance, role_tag)?;
+        self.enroll_trigger_ladders("qr_checkin", &res.0);
+        Ok(res)
     }
 
     /// Consume a single-use 2-Steward export grant and build a complete portable JSON bundle.
@@ -3957,7 +4049,7 @@ impl PodDb {
                 )
             };
 
-        self.with_tx(|tx| {
+        let out = self.with_tx(|tx| {
             let exists: i64 = tx
                 .query_row(
                     "SELECT COUNT(*) FROM petitions WHERE id = ?1 AND status = 'active'",
@@ -4009,7 +4101,9 @@ impl PodDb {
                 "display_name": stored_name,
                 "total_signatures": total
             }))
-        })
+        })?;
+        self.enroll_trigger_ladders("signed_petition", &sig_id);
+        Ok(out)
     }
 
     pub fn get_petition_by_slug(&self, slug: &str) -> Result<Option<serde_json::Value>, String> {
@@ -4455,16 +4549,19 @@ impl PodDb {
     }
 
     pub fn mark_shift_rsvp_attended(&self, rsvp_id: &str) -> Result<(), String> {
-        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let updated = c
-            .execute(
-                "UPDATE shift_rsvps SET attended = 1 WHERE id = ?1",
-                params![rsvp_id],
-            )
-            .map_err(|e| e.to_string())?;
-        if updated == 0 {
-            return Err("Shift RSVP not found".to_string());
+        {
+            let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+            let updated = c
+                .execute(
+                    "UPDATE shift_rsvps SET attended = 1 WHERE id = ?1",
+                    params![rsvp_id],
+                )
+                .map_err(|e| e.to_string())?;
+            if updated == 0 {
+                return Err("Shift RSVP not found".to_string());
+            }
         }
+        self.enroll_trigger_ladders("attended_shift", rsvp_id);
         Ok(())
     }
 
@@ -4926,6 +5023,724 @@ impl PodDb {
                     "failed_count": r.get::<_, u32>(7)?,
                     "dry_run": r.get::<_, i32>(8)? != 0,
                     "created_at": r.get::<_, String>(9)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    // ---------- Milestone 4: Automated Follow-Up Ladders ----------
+
+    pub fn create_ladder(
+        &self,
+        name: &str,
+        trigger_event: &str,
+        steps: &[(u32, String)],
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let trig = trigger_event.trim().to_ascii_lowercase();
+        if !matches!(trig.as_str(), "qr_checkin" | "signed_petition" | "attended_shift") {
+            return Err("trigger_event must be qr_checkin, signed_petition, or attended_shift".to_string());
+        }
+        if steps.is_empty() {
+            return Err("Ladder must have at least one step".to_string());
+        }
+        let pack = self.active_pack()?;
+        validate_c3_text_nonpartisan(pack.org_mode, name).map_err(|e| e.to_string())?;
+        let mut step_vals = Vec::new();
+        for (delay_h, msg) in steps {
+            validate_c3_text_nonpartisan(pack.org_mode, msg).map_err(|e| e.to_string())?;
+            step_vals.push(serde_json::json!({ "delay_hours": delay_h, "prompt": msg.trim() }));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let steps_json = serde_json::to_string(&step_vals).unwrap_or_else(|_| "[]".into());
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO ladders (id, name, trigger_event, steps_json, active, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+                params![id, name.trim(), trig, steps_json, now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('LADDER_CREATED', ?1, ?2)",
+                params![format!("actor={actor_id} trigger={trig}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": id,
+                "name": name.trim(),
+                "trigger_event": trig,
+                "steps": step_vals,
+                "created_at": now
+            }))
+        })
+    }
+
+    pub fn list_ladders(&self) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT id, name, trigger_event, steps_json, active, created_at FROM ladders ORDER BY created_at DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let sj: String = r.get(3)?;
+                let steps: serde_json::Value = serde_json::from_str(&sj).unwrap_or(serde_json::json!([]));
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "name": r.get::<_, String>(1)?,
+                    "trigger_event": r.get::<_, String>(2)?,
+                    "steps": steps,
+                    "active": r.get::<_, i32>(4)? != 0,
+                    "created_at": r.get::<_, String>(5)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn enroll_trigger_ladders(&self, trigger_event: &str, person_id: &str) {
+        let Ok(c) = self.conn.lock() else { return; };
+        let Ok(mut stmt) = c.prepare("SELECT id, steps_json FROM ladders WHERE trigger_event = ?1 AND active = 1") else { return; };
+        let Ok(rows) = stmt.query_map(params![trigger_event], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) else { return; };
+        let matches: Vec<(String, String)> = rows.filter_map(Result::ok).collect();
+        drop(stmt);
+        let now = Utc::now();
+        for (lid, sj) in matches {
+            let steps: Vec<serde_json::Value> = serde_json::from_str(&sj).unwrap_or_default();
+            if steps.is_empty() { continue; }
+            let delay_h = steps[0]["delay_hours"].as_i64().unwrap_or(0);
+            let due_at = (now + Duration::hours(delay_h)).to_rfc3339();
+            let _ = c.execute(
+                "INSERT INTO ladder_queue (id, ladder_id, person_id, step_index, due_at, status, created_at)
+                 VALUES (?1, ?2, ?3, 0, ?4, 'due', ?5)",
+                params![uuid::Uuid::new_v4().to_string(), lid, person_id, due_at, now.to_rfc3339()],
+            );
+        }
+    }
+
+    pub fn list_due_ladder_items(&self) -> Result<Vec<serde_json::Value>, String> {
+        let now = Utc::now().to_rfc3339();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT q.id, q.ladder_id, l.name, q.person_id, q.step_index, l.steps_json, q.due_at, q.status
+                 FROM ladder_queue q
+                 JOIN ladders l ON l.id = q.ladder_id
+                 WHERE q.status = 'due' AND q.due_at <= ?1
+                 ORDER BY q.due_at ASC LIMIT 100",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![now], |r| {
+                let idx: usize = r.get::<_, i64>(4)?.max(0) as usize;
+                let sj: String = r.get(5)?;
+                let steps: Vec<serde_json::Value> = serde_json::from_str(&sj).unwrap_or_default();
+                let prompt = steps.get(idx).and_then(|s| s["prompt"].as_str()).unwrap_or("").to_string();
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "ladder_id": r.get::<_, String>(1)?,
+                    "ladder_name": r.get::<_, String>(2)?,
+                    "person_id": r.get::<_, String>(3)?,
+                    "step_index": idx,
+                    "prompt": prompt,
+                    "due_at": r.get::<_, String>(6)?,
+                    "status": r.get::<_, String>(7)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn advance_ladder_item(&self, queue_id: &str, actor_id: &str) -> Result<serde_json::Value, String> {
+        let now = Utc::now();
+        self.with_tx(|tx| {
+            let row: Option<(String, usize, String)> = tx
+                .query_row(
+                    "SELECT q.ladder_id, q.step_index, l.steps_json
+                     FROM ladder_queue q JOIN ladders l ON l.id = q.ladder_id
+                     WHERE q.id = ?1 AND q.status = 'due'",
+                    params![queue_id],
+                    |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as usize, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((_lid, idx, sj)) = row else {
+                return Err("Due ladder item not found".to_string());
+            };
+            let steps: Vec<serde_json::Value> = serde_json::from_str(&sj).unwrap_or_default();
+            let next_idx = idx + 1;
+            let (new_status, next_due) = if next_idx < steps.len() {
+                let delay_h = steps[next_idx]["delay_hours"].as_i64().unwrap_or(24);
+                ("due", (now + Duration::hours(delay_h)).to_rfc3339())
+            } else {
+                ("completed", now.to_rfc3339())
+            };
+            tx.execute(
+                "UPDATE ladder_queue SET step_index = ?1, due_at = ?2, status = ?3 WHERE id = ?4",
+                params![next_idx as i64, next_due, new_status, queue_id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('LADDER_ADVANCED', ?1, ?2)",
+                params![format!("actor={actor_id} queue_id={queue_id} status={new_status}"), now.to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": queue_id,
+                "step_index": next_idx,
+                "status": new_status,
+                "due_at": next_due
+            }))
+        })
+    }
+
+    // ---------- Milestone 5: P2P Phonebank, Canvass Scripts & Turf Cutting ----------
+
+    pub fn create_canvass_script(
+        &self,
+        title: &str,
+        nodes: &serde_json::Value,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let pack = self.active_pack()?;
+        validate_c3_text_nonpartisan(pack.org_mode, title).map_err(|e| e.to_string())?;
+        let nodes_str = serde_json::to_string(nodes).unwrap_or_else(|_| "[]".into());
+        validate_c3_text_nonpartisan(pack.org_mode, &nodes_str).map_err(|e| e.to_string())?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO canvass_scripts (id, title, nodes_json, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![id, title.trim(), nodes_str, now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('SCRIPT_CREATED', ?1, ?2)",
+                params![format!("actor={actor_id} script_id={id}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": id,
+                "title": title.trim(),
+                "nodes": nodes,
+                "created_at": now
+            }))
+        })
+    }
+
+    pub fn list_canvass_scripts(&self) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT id, title, nodes_json, created_at FROM canvass_scripts ORDER BY created_at DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let nj: String = r.get(2)?;
+                let nodes: serde_json::Value = serde_json::from_str(&nj).unwrap_or(serde_json::json!([]));
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "title": r.get::<_, String>(1)?,
+                    "nodes": nodes,
+                    "created_at": r.get::<_, String>(3)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn assign_turf_packet(
+        &self,
+        title: &str,
+        script_id: &str,
+        assigned_person_id: &str,
+        packet_zk_envelope: &str,
+        stop_count: u32,
+        expires_hours: i64,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        if !is_valid_zk_envelope_format(packet_zk_envelope) {
+            return Err("Turf packet must be sealed in a valid v3 zk_envelope for the volunteer's device_pk".to_string());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now();
+        let exp = (now + Duration::hours(expires_hours.clamp(1, 72))).to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO turf_packets (id, title, script_id, assigned_person_id, packet_zk_envelope, stop_count, expires_at, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8)",
+                params![id, title.trim(), script_id.trim(), assigned_person_id.trim(), packet_zk_envelope, stop_count, exp, now.to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('TURF_PACKET_ASSIGNED', ?1, ?2)",
+                params![format!("actor={actor_id} packet_id={id} stops={stop_count}"), now.to_rfc3339()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": id,
+                "title": title.trim(),
+                "script_id": script_id.trim(),
+                "assigned_person_id": assigned_person_id.trim(),
+                "packet_zk_envelope": packet_zk_envelope,
+                "stop_count": stop_count,
+                "expires_at": exp
+            }))
+        })
+    }
+
+    pub fn list_turf_packets_for_member(&self, person_id: &str, ring: u8) -> Result<Vec<serde_json::Value>, String> {
+        let now = Utc::now().to_rfc3339();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let sql = if ring >= 3 {
+            "SELECT id, title, script_id, assigned_person_id, packet_zk_envelope, stop_count, expires_at, status FROM turf_packets WHERE expires_at > ?1 ORDER BY created_at DESC"
+        } else {
+            "SELECT id, title, script_id, assigned_person_id, packet_zk_envelope, stop_count, expires_at, status FROM turf_packets WHERE expires_at > ?1 AND assigned_person_id = ?2 ORDER BY created_at DESC"
+        };
+        let mut stmt = c.prepare(sql).map_err(|e| e.to_string())?;
+        let map_row = |r: &rusqlite::Row<'_>| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, String>(0)?,
+                "title": r.get::<_, String>(1)?,
+                "script_id": r.get::<_, String>(2)?,
+                "assigned_person_id": r.get::<_, String>(3)?,
+                "packet_zk_envelope": r.get::<_, String>(4)?,
+                "stop_count": r.get::<_, u32>(5)?,
+                "expires_at": r.get::<_, String>(6)?,
+                "status": r.get::<_, String>(7)?
+            }))
+        };
+        let rows = if ring >= 3 {
+            stmt.query_map(params![now], map_row)
+        } else {
+            stmt.query_map(params![now, person_id], map_row)
+        }
+        .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn log_outreach_disposition(
+        &self,
+        packet_id: &str,
+        target_ref: &str,
+        channel: &str,
+        disposition: &str,
+        notes_zk: Option<&str>,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let disp = disposition.trim().to_ascii_lowercase();
+        if !matches!(disp.as_str(), "with_us" | "on_the_fence" | "hard_no" | "not_home" | "callback") {
+            return Err("Invalid disposition".to_string());
+        }
+        if let Some(env) = notes_zk {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 notes_zk envelope".to_string());
+            }
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO outreach_logs (id, packet_id, target_ref, channel, disposition, notes_zk, actor_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, packet_id, target_ref.trim(), channel.trim(), disp, notes_zk, actor_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": id,
+                "packet_id": packet_id,
+                "disposition": disp,
+                "created_at": now
+            }))
+        })
+    }
+
+    // ---------- Milestone 6: Zero-Merge Coalition Collaboration ----------
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_coalition(
+        &self,
+        title: &str,
+        description: &str,
+        local_org_label: &str,
+        partner_org_label: &str,
+        partner_org_pk: &str,
+        partner_pod_url: &str,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let pack = self.active_pack()?;
+        validate_c3_text_nonpartisan(pack.org_mode, title).map_err(|e| e.to_string())?;
+        validate_c3_text_nonpartisan(pack.org_mode, description).map_err(|e| e.to_string())?;
+        crypto_vault::zk_validate_public_key(partner_org_pk)
+            .map_err(|_| "Invalid partner P-256 org_pk".to_string())?;
+        core_domain::validate_public_feed_url(partner_pod_url).map_err(|e| e.to_string())?;
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO coalitions (id, title, description, local_org_label, partner_org_label, partner_org_pk, partner_pod_url, local_count, partner_count, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, ?8)",
+                params![id, title.trim(), description.trim(), local_org_label.trim(), partner_org_label.trim(), partner_org_pk.trim(), partner_pod_url.trim(), now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('COALITION_CREATED', ?1, ?2)",
+                params![format!("actor={actor_id} coalition_id={id}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": id,
+                "title": title.trim(),
+                "description": description.trim(),
+                "local_org_label": local_org_label.trim(),
+                "partner_org_label": partner_org_label.trim(),
+                "partner_org_pk": partner_org_pk.trim(),
+                "partner_pod_url": partner_pod_url.trim(),
+                "local_count": 0,
+                "partner_count": 0,
+                "combined_count": 0,
+                "created_at": now
+            }))
+        })
+    }
+
+    pub fn list_coalitions(&self) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT id, title, description, local_org_label, partner_org_label, partner_org_pk, partner_pod_url, local_count, partner_count, created_at
+                 FROM coalitions ORDER BY created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let lc: u32 = r.get(7)?;
+                let pc: u32 = r.get(8)?;
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "title": r.get::<_, String>(1)?,
+                    "description": r.get::<_, String>(2)?,
+                    "local_org_label": r.get::<_, String>(3)?,
+                    "partner_org_label": r.get::<_, String>(4)?,
+                    "partner_org_pk": r.get::<_, String>(5)?,
+                    "partner_pod_url": r.get::<_, String>(6)?,
+                    "local_count": lc,
+                    "partner_count": pc,
+                    "combined_count": lc + pc,
+                    "created_at": r.get::<_, String>(9)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn record_coalition_checkin(
+        &self,
+        coalition_id: &str,
+        choice: &str,
+        zk_envelope: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let ch = choice.trim().to_ascii_lowercase();
+        if !matches!(ch.as_str(), "local" | "partner" | "anonymous") {
+            return Err("choice must be local, partner, or anonymous".to_string());
+        }
+        // Zero-Merge Rule: NEVER store a partner-chosen supporter's zk_envelope in our pod
+        let stored_env = if ch == "local" {
+            if let Some(env) = zk_envelope {
+                if !is_valid_zk_envelope_format(env) {
+                    return Err("Invalid v3 zk_envelope".to_string());
+                }
+                Some(env.to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            let exists: i64 = tx
+                .query_row("SELECT COUNT(*) FROM coalitions WHERE id = ?1", params![coalition_id], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            if exists == 0 {
+                return Err("Coalition not found".to_string());
+            }
+            tx.execute(
+                "INSERT INTO coalition_checkins (id, coalition_id, choice, zk_envelope, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![uuid::Uuid::new_v4().to_string(), coalition_id, ch, stored_env, now],
+            )
+            .map_err(|e| e.to_string())?;
+            if ch == "partner" {
+                tx.execute("UPDATE coalitions SET partner_count = partner_count + 1 WHERE id = ?1", params![coalition_id])
+                    .map_err(|e| e.to_string())?;
+            } else {
+                tx.execute("UPDATE coalitions SET local_count = local_count + 1 WHERE id = ?1", params![coalition_id])
+                    .map_err(|e| e.to_string())?;
+            }
+            let (lc, pc): (u32, u32) = tx
+                .query_row("SELECT local_count, partner_count FROM coalitions WHERE id = ?1", params![coalition_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "ok": true,
+                "choice": ch,
+                "local_count": lc,
+                "partner_count": pc,
+                "combined_count": lc + pc
+            }))
+        })
+    }
+
+    pub fn sync_coalition_partner_count(
+        &self,
+        coalition_id: &str,
+        partner_count: u32,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            let updated = tx
+                .execute(
+                    "UPDATE coalitions SET partner_count = ?1 WHERE id = ?2",
+                    params![partner_count, coalition_id],
+                )
+                .map_err(|e| e.to_string())?;
+            if updated == 0 {
+                return Err("Coalition not found".to_string());
+            }
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('COALITION_COUNT_SYNCED', ?1, ?2)",
+                params![format!("actor={actor_id} coalition_id={coalition_id} partner_count={partner_count}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "ok": true, "partner_count": partner_count }))
+        })
+    }
+
+    // ---------- Milestone 7: Zero-Cut Fundraising Pledge Tracker ----------
+
+    pub fn upsert_pledge_goal(
+        &self,
+        id: Option<&str>,
+        title: &str,
+        goal_cents: u64,
+        donate_url: &str,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let pack = self.active_pack()?;
+        validate_c3_text_nonpartisan(pack.org_mode, title).map_err(|e| e.to_string())?;
+        if !donate_url.trim().is_empty() {
+            core_domain::validate_public_feed_url(donate_url).map_err(|e| e.to_string())?;
+        }
+        let pid = id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO pledge_goals (id, title, goal_cents, raised_cents, pledge_count, donate_url, updated_at)
+                 VALUES (?1, ?2, ?3, 0, 0, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET title = excluded.title, goal_cents = excluded.goal_cents, donate_url = excluded.donate_url, updated_at = excluded.updated_at",
+                params![pid, title.trim(), goal_cents as i64, donate_url.trim(), now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('PLEDGE_GOAL_SAVED', ?1, ?2)",
+                params![format!("actor={actor_id} pledge_id={pid}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": pid,
+                "title": title.trim(),
+                "goal_cents": goal_cents,
+                "donate_url": donate_url.trim(),
+                "updated_at": now
+            }))
+        })
+    }
+
+    pub fn log_pledge_amount(&self, pledge_id: &str, add_cents: u64, actor_id: &str) -> Result<serde_json::Value, String> {
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            let updated = tx
+                .execute(
+                    "UPDATE pledge_goals SET raised_cents = raised_cents + ?1, pledge_count = pledge_count + 1, updated_at = ?2 WHERE id = ?3",
+                    params![add_cents as i64, now, pledge_id],
+                )
+                .map_err(|e| e.to_string())?;
+            if updated == 0 {
+                return Err("Pledge goal not found".to_string());
+            }
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('PLEDGE_LOGGED', ?1, ?2)",
+                params![format!("actor={actor_id} pledge_id={pledge_id}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "ok": true }))
+        })
+    }
+
+    pub fn list_pledge_goals(&self) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT id, title, goal_cents, raised_cents, pledge_count, donate_url, updated_at FROM pledge_goals ORDER BY updated_at DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "title": r.get::<_, String>(1)?,
+                    "goal_cents": r.get::<_, i64>(2)?,
+                    "raised_cents": r.get::<_, i64>(3)?,
+                    "pledge_count": r.get::<_, i64>(4)?,
+                    "donate_url": r.get::<_, String>(5)?,
+                    "updated_at": r.get::<_, String>(6)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    // ---------- Milestone 8: BYO County Voter File Local Lookup & 2-Way ZK SMS Inbox ----------
+
+    pub fn import_voter_file_batch(
+        &self,
+        rows: &[(String, String, String, Option<String>)],
+        actor_id: &str,
+    ) -> Result<usize, String> {
+        let pack = self.active_pack()?;
+        if pack.anonymous_mode || pack.youth_mode {
+            return Err("Voter file imports are disabled in Anonymous / Youth Mode".to_string());
+        }
+        let has_org_pk = self.zk_org_pk()?.is_some();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            let mut count = 0usize;
+            for (lookup_hash, precinct, district, zk_env) in rows.iter().take(2000) {
+                if lookup_hash.trim().is_empty() { continue; }
+                if let Some(env) = zk_env {
+                    if !is_valid_zk_envelope_format(env) {
+                        return Err("Invalid v3 zk_envelope in voter file batch".to_string());
+                    }
+                } else if self.zk_mode && has_org_pk {
+                    return Err("Zero-Knowledge mode requires client-encrypted zk_envelope for voter file rows".to_string());
+                }
+                tx.execute(
+                    "INSERT INTO voter_file_entries (id, lookup_hash, precinct, district, zk_envelope, imported_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![uuid::Uuid::new_v4().to_string(), lookup_hash.trim(), precinct.trim(), district.trim(), zk_env, now],
+                )
+                .map_err(|e| e.to_string())?;
+                count += 1;
+            }
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('VOTER_FILE_IMPORTED', ?1, ?2)",
+                params![format!("actor={actor_id} count={count}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(count)
+        })
+    }
+
+    pub fn lookup_voter_file_hash(&self, lookup_hash: &str) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT id, precinct, district, zk_envelope, imported_at FROM voter_file_entries WHERE lookup_hash = ?1 LIMIT 10")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![lookup_hash.trim()], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "precinct": r.get::<_, String>(1)?,
+                    "district": r.get::<_, String>(2)?,
+                    "zk_envelope": r.get::<_, Option<String>>(3)?,
+                    "imported_at": r.get::<_, String>(4)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn ingest_sms_inbox_message(
+        &self,
+        direction: &str,
+        thread_hash: &str,
+        body: &str,
+        zk_envelope: Option<&str>,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let pack = self.active_pack()?;
+        if pack.anonymous_mode || pack.youth_mode {
+            return Err("SMS Inbox is disabled in Anonymous / Youth Mode".to_string());
+        }
+        let dir = direction.trim().to_ascii_lowercase();
+        if !matches!(dir.as_str(), "inbound" | "outbound") {
+            return Err("direction must be inbound or outbound".to_string());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let (body_enc, stored_zk) = if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope".to_string());
+            }
+            (String::new(), Some(env.to_string()))
+        } else if let Some(org_pk) = self.zk_org_pk()? {
+            // Seal inbound webhook message with org_pk on the fly so managed host never stores plaintext
+            let env = crypto_vault::zk_seal_envelope(&org_pk, &format!("sms_inbox.zk|{id}"), body)
+                .map_err(|e| e.to_string())?;
+            (String::new(), Some(env))
+        } else {
+            let enc = encrypt_field_aad(&self.master_key, &format!("sms_inbox.body_enc|{id}"), body)
+                .map_err(|e| e.to_string())?;
+            (enc, None)
+        };
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO sms_inbox (id, direction, thread_hash, body_enc, zk_envelope, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, dir, thread_hash.trim(), body_enc, stored_zk, now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('SMS_INBOX_MSG', ?1, ?2)",
+                params![format!("actor={actor_id} dir={dir}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": id,
+                "direction": dir,
+                "thread_hash": thread_hash.trim(),
+                "zk_envelope": stored_zk,
+                "created_at": now
+            }))
+        })
+    }
+
+    pub fn list_sms_inbox(&self) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT id, direction, thread_hash, body_enc, zk_envelope, created_at FROM sms_inbox ORDER BY created_at DESC LIMIT 50")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let id: String = r.get(0)?;
+                let enc: String = r.get(3)?;
+                let zk: Option<String> = r.get(4)?;
+                let body = if zk.is_some() || enc.is_empty() || self.zk_mode {
+                    None
+                } else {
+                    decrypt_field_aad(&self.master_key, &format!("sms_inbox.body_enc|{id}"), &enc).ok()
+                };
+                Ok(serde_json::json!({
+                    "id": id,
+                    "direction": r.get::<_, String>(1)?,
+                    "thread_hash": r.get::<_, String>(2)?,
+                    "body": body,
+                    "zk_envelope": zk,
+                    "created_at": r.get::<_, String>(5)?
                 }))
             })
             .map_err(|e| e.to_string())?;

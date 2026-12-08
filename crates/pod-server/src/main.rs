@@ -397,6 +397,23 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
         .route("/rsvp/cancel/:token", get(cancel_rsvp_page))
         .route("/api/shifts/rsvps/cancel/:token", post(cancel_rsvp_api))
         .route("/public-action.js", get(serve_public_action_js))
+        .route("/api/ladders", post(create_ladder))
+        .route("/api/ladders/due", get(get_due_ladders))
+        .route("/api/ladders/queue/:id/advance", post(advance_ladder_queue))
+        .route("/api/scripts", post(create_script))
+        .route("/api/turf/packets", get(list_turf_packets).post(assign_turf_packet))
+        .route("/api/turf/packets/:id/log", post(log_turf_outreach))
+        .route("/api/coalitions", post(create_coalition))
+        .route("/api/coalitions/:id/checkin", post(coalition_checkin))
+        .route("/api/coalitions/:id/sync-count", post(sync_coalition_count))
+        .route("/c/:id", get(public_coalition_page))
+        .route("/api/pledges", post(upsert_pledge_goal))
+        .route("/api/pledges/:id/add", post(add_pledge_amount))
+        .route("/api/voter-file/import", post(import_voter_file))
+        .route("/api/voter-file/lookup", post(lookup_voter_file))
+        .route("/api/sms/inbound", post(sms_inbound_webhook))
+        .route("/api/sms/inbox", get(get_sms_inbox))
+        .route("/api/sms/reply", post(reply_sms_inbox))
         .route("/print/petition-packet/:id", get(print_petition_packet))
         .route("/api/backup/split-key", post(issue_my_share))
         .route("/api/backup/my-share", post(issue_my_share))
@@ -664,7 +681,9 @@ async fn get_state(
             "audit_log": [],
             "petitions": state.db.list_petitions(false).map_err(AppError::Internal)?,
             "events": state.db.list_events(false).map_err(AppError::Internal)?,
-            "announcements": state.db.list_announcements(1).map_err(AppError::Internal)?
+            "announcements": state.db.list_announcements(1).map_err(AppError::Internal)?,
+            "coalitions": state.db.list_coalitions().map_err(AppError::Internal)?,
+            "pledge_goals": state.db.list_pledge_goals().map_err(AppError::Internal)?
         })));
     }
 
@@ -910,7 +929,13 @@ async fn get_state(
         "announcements": state.db.list_announcements(ring).map_err(AppError::Internal)?,
         "sender_configs": if ring >= 3 { state.db.list_sender_configs().map_err(AppError::Internal)? } else { vec![] },
         "broadcasts": if ring >= 3 { state.db.list_broadcasts().map_err(AppError::Internal)? } else { vec![] },
-        "opted_out_person_ids": if ring >= 3 { state.db.list_opted_out_person_ids().map_err(AppError::Internal)? } else { vec![] }
+        "opted_out_person_ids": if ring >= 3 { state.db.list_opted_out_person_ids().map_err(AppError::Internal)? } else { vec![] },
+        "ladders": if ring >= 3 { state.db.list_ladders().map_err(AppError::Internal)? } else { vec![] },
+        "ladder_due": if ring >= 3 { state.db.list_due_ladder_items().map_err(AppError::Internal)? } else { vec![] },
+        "canvass_scripts": if ring >= 2 { state.db.list_canvass_scripts().map_err(AppError::Internal)? } else { vec![] },
+        "turf_packets": if ring >= 2 { state.db.list_turf_packets_for_member(sess.as_ref().map(|s| s.person_id.as_str()).unwrap_or(""), ring).map_err(AppError::Internal)? } else { vec![] },
+        "coalitions": state.db.list_coalitions().map_err(AppError::Internal)?,
+        "pledge_goals": state.db.list_pledge_goals().map_err(AppError::Internal)?
     })))
 }
 
@@ -2986,6 +3011,442 @@ if(evBox){
 }
 })();"#;
     ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], JS)
+}
+
+// ---------- Milestone 4: Automated Follow-Up Ladders ----------
+
+#[derive(Deserialize)]
+struct LadderStepInput {
+    #[serde(default)]
+    delay_hours: u32,
+    prompt: String,
+}
+
+#[derive(Deserialize)]
+struct CreateLadderReq {
+    name: String,
+    trigger_event: String,
+    steps: Vec<LadderStepInput>,
+}
+
+async fn create_ladder(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<CreateLadderReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("name", &req.name, 120)?;
+    let steps: Vec<(u32, String)> = req
+        .steps
+        .into_iter()
+        .take(10)
+        .map(|st| (st.delay_hours, st.prompt))
+        .collect();
+    let out = state
+        .db
+        .create_ladder(&req.name, &req.trigger_event, &steps, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+async fn get_due_ladders(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let items = state.db.list_due_ladder_items().map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "due": items })))
+}
+
+async fn advance_ladder_queue(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    AxumPath(queue_id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let out = state
+        .db
+        .advance_ladder_item(&queue_id, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+// ---------- Milestone 5: P2P Phonebank, Canvass Scripts & Turf Cutting ----------
+
+#[derive(Deserialize)]
+struct CreateScriptReq {
+    title: String,
+    nodes: serde_json::Value,
+}
+
+async fn create_script(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<CreateScriptReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("title", &req.title, 140)?;
+    let out = state
+        .db
+        .create_canvass_script(&req.title, &req.nodes, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct AssignTurfReq {
+    title: String,
+    script_id: String,
+    assigned_person_id: String,
+    packet_zk_envelope: String,
+    #[serde(default)]
+    stop_count: u32,
+    #[serde(default = "default_turf_hours")]
+    expires_hours: i64,
+}
+
+fn default_turf_hours() -> i64 {
+    24
+}
+
+async fn assign_turf_packet(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<AssignTurfReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("title", &req.title, 140)?;
+    validate_len("packet_zk_envelope", &req.packet_zk_envelope, 16384)?;
+    let out = state
+        .db
+        .assign_turf_packet(
+            &req.title,
+            &req.script_id,
+            &req.assigned_person_id,
+            &req.packet_zk_envelope,
+            req.stop_count,
+            req.expires_hours,
+            &s.person_id,
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+async fn list_turf_packets(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<2>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let packets = state
+        .db
+        .list_turf_packets_for_member(&s.person_id, s.ring as u8)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "packets": packets })))
+}
+
+#[derive(Deserialize)]
+struct LogOutreachReq {
+    target_ref: String,
+    channel: String,
+    disposition: String,
+    #[serde(default)]
+    notes_zk: Option<String>,
+}
+
+async fn log_turf_outreach(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<2>,
+    AxumPath(packet_id): AxumPath<String>,
+    Json(req): Json<LogOutreachReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("target_ref", &req.target_ref, 80)?;
+    validate_len("channel", &req.channel, 24)?;
+    if let Some(ref env) = req.notes_zk {
+        validate_len("notes_zk", env, 4096)?;
+    }
+    let out = state
+        .db
+        .log_outreach_disposition(
+            &packet_id,
+            &req.target_ref,
+            &req.channel,
+            &req.disposition,
+            req.notes_zk.as_deref(),
+            &s.person_id,
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+// ---------- Milestone 6: Zero-Merge Coalition Collaboration ----------
+
+#[derive(Deserialize)]
+struct CreateCoalitionReq {
+    title: String,
+    #[serde(default)]
+    description: String,
+    local_org_label: String,
+    partner_org_label: String,
+    partner_org_pk: String,
+    partner_pod_url: String,
+}
+
+async fn create_coalition(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Json(req): Json<CreateCoalitionReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("title", &req.title, 160)?;
+    validate_len("description", &req.description, 1000)?;
+    let out = state
+        .db
+        .create_coalition(
+            &req.title,
+            &req.description,
+            &req.local_org_label,
+            &req.partner_org_label,
+            &req.partner_org_pk,
+            &req.partner_pod_url,
+            &s.person_id,
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct CoalitionCheckinReq {
+    choice: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
+}
+
+async fn coalition_checkin(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<CoalitionCheckinReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let client = client_key_from_headers(&headers);
+    state.check_rate_limit("coalition_checkin", &client, 30)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 4096)?;
+    }
+    let out = state
+        .db
+        .record_coalition_checkin(&id, &req.choice, req.zk_envelope.as_deref())
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct SyncCoalitionCountReq {
+    partner_count: u32,
+}
+
+async fn sync_coalition_count(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SyncCoalitionCountReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let out = state
+        .db
+        .sync_coalition_partner_count(&id, req.partner_count, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+async fn public_coalition_page(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Html<String>, AppError> {
+    let coalitions = state.db.list_coalitions().map_err(AppError::Internal)?;
+    let Some(co) = coalitions.into_iter().find(|c| c["id"] == id) else {
+        return Err(AppError::NotFound("Coalition event not found"));
+    };
+    let title = co["title"].as_str().unwrap_or("Coalition Action");
+    let desc = co["description"].as_str().unwrap_or("");
+    let local_lbl = co["local_org_label"].as_str().unwrap_or("Host Org");
+    let partner_lbl = co["partner_org_label"].as_str().unwrap_or("Partner Org");
+    let combined = co["combined_count"].as_u64().unwrap_or(0);
+    Ok(Html(format!(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>{}</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:640px;margin:28px auto;padding:0 16px;background:#f6f7f9;color:#141923;line-height:1.5}}div.card{{background:#fff;border:1px solid #d9e0ea;border-radius:14px;padding:22px;margin-bottom:16px}}h1{{margin:0 0 8px;font-size:24px}}.small{{font-size:14px;color:#525e70}}.pill{{display:inline-block;background:#dcfce7;color:#14532d;padding:4px 10px;border-radius:999px;font-size:13px;font-weight:700}}</style></head><body><div class='card'><span class='pill'>Zero-Merge Coalition</span><h1>{}</h1><p>{}</p><p class='small'>Combined RSVP Headcount: <strong>{}</strong> (member lists are NEVER merged or shared)</p><hr/><h3>Who do you want to hear from?</h3><ul><li><strong>{}</strong> (encrypted only to host pod)</li><li><strong>{}</strong> (routed only to partner pod)</li><li><strong>Anonymous</strong> (zero contact info)</li></ul></div></body></html>",
+        esc_html(title),
+        esc_html(title),
+        esc_html(desc),
+        combined,
+        esc_html(local_lbl),
+        esc_html(partner_lbl),
+    )))
+}
+
+// ---------- Milestone 7: Zero-Cut Fundraising Pledge Tracker ----------
+
+#[derive(Deserialize)]
+struct UpsertPledgeReq {
+    #[serde(default)]
+    id: Option<String>,
+    title: String,
+    goal_cents: u64,
+    #[serde(default)]
+    donate_url: String,
+}
+
+async fn upsert_pledge_goal(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<UpsertPledgeReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("title", &req.title, 140)?;
+    validate_len("donate_url", &req.donate_url, 300)?;
+    let out = state
+        .db
+        .upsert_pledge_goal(req.id.as_deref(), &req.title, req.goal_cents, &req.donate_url, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct AddPledgeReq {
+    add_cents: u64,
+}
+
+async fn add_pledge_amount(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<AddPledgeReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let out = state
+        .db
+        .log_pledge_amount(&id, req.add_cents, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+// ---------- Milestone 8: BYO County Voter File Local Lookup & 2-Way ZK SMS Inbox ----------
+
+#[derive(Deserialize)]
+struct VoterFileRowInput {
+    lookup_hash: String,
+    precinct: String,
+    district: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ImportVoterFileReq {
+    rows: Vec<VoterFileRowInput>,
+}
+
+async fn import_voter_file(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Json(req): Json<ImportVoterFileReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let tuples: Vec<(String, String, String, Option<String>)> = req
+        .rows
+        .into_iter()
+        .take(2000)
+        .map(|r| (r.lookup_hash, r.precinct, r.district, r.zk_envelope))
+        .collect();
+    let count = state
+        .db
+        .import_voter_file_batch(&tuples, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(serde_json::json!({ "ok": true, "imported": count })))
+}
+
+#[derive(Deserialize)]
+struct LookupVoterReq {
+    lookup_hash: String,
+}
+
+async fn lookup_voter_file(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
+    Json(req): Json<LookupVoterReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("lookup_hash", &req.lookup_hash, 128)?;
+    let matches = state
+        .db
+        .lookup_voter_file_hash(&req.lookup_hash)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "matches": matches })))
+}
+
+#[derive(Deserialize)]
+struct SmsInboundReq {
+    thread_hash: String,
+    body: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
+}
+
+async fn sms_inbound_webhook(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<SmsInboundReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let authorized = if let Ok(secret) = std::env::var("POD_SMS_WEBHOOK_SECRET") {
+        let provided = headers
+            .get("x-pod-webhook-secret")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        !secret.is_empty() && provided == secret
+    } else {
+        false
+    };
+    if !authorized {
+        // Fallback: allow authenticated Ring 3+ session
+        let Some(token) = headers
+            .get(header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|c| c.split(';').find_map(|p| p.trim().strip_prefix("pod_session=")))
+        else {
+            return Err(AppError::Unauthorized("Valid webhook secret or Ring 3 session required"));
+        };
+        let sess = state
+            .db
+            .session_for_token(token)
+            .map_err(AppError::Internal)?
+            .ok_or(AppError::Unauthorized("Invalid session"))?;
+        if (sess.ring as u8) < 3 {
+            return Err(AppError::Forbidden("Ring 3+ required"));
+        }
+    }
+    validate_len("thread_hash", &req.thread_hash, 128)?;
+    validate_len("body", &req.body, 1600)?;
+    let out = state
+        .db
+        .ingest_sms_inbox_message("inbound", &req.thread_hash, &req.body, req.zk_envelope.as_deref(), "webhook")
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+async fn get_sms_inbox(
+    State(state): State<AppState>,
+    MinRing(_s): MinRing<3>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let msgs = state.db.list_sms_inbox().map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "messages": msgs })))
+}
+
+#[derive(Deserialize)]
+struct SmsReplyReq {
+    thread_hash: String,
+    body: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
+}
+
+async fn reply_sms_inbox(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<SmsReplyReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("thread_hash", &req.thread_hash, 128)?;
+    validate_len("body", &req.body, 1600)?;
+    let out = state
+        .db
+        .ingest_sms_inbox_message("outbound", &req.thread_hash, &req.body, req.zk_envelope.as_deref(), &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
 }
 
 async fn attend_shift_rsvp(
@@ -5174,5 +5635,355 @@ mod tests {
         )
         .unwrap();
         assert!(cancel_html.contains("automatically promoted"));
+    }
+
+    #[tokio::test]
+    async fn milestone4_follow_up_ladders_auto_enroll_and_advance() {
+        let db = test_db();
+        let steward_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let app = build_router(db.clone());
+
+        let lad_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ladders")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"name":"Bring 3 Friends","trigger_event":"qr_checkin","steps":[{"delay_hours":0,"prompt":"Thank them and ask to bring 3 friends"},{"delay_hours":48,"prompt":"Invite to Tuesday hearing"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lad_res.status(), StatusCode::OK);
+
+        // QR check-in auto-enrolls opaque person_id into step 0
+        let ci = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/checkin")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"handle":"Maya","contact":"","district":"D1","stance":"with_us","role_tag":"volunteer"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ci.status(), StatusCode::OK);
+
+        let due_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ladders/due")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(due_res.status(), StatusCode::OK);
+        let due_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(due_res.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let qid = due_json["due"][0]["id"].as_str().unwrap();
+
+        let adv = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/ladders/queue/{qid}/advance"))
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(adv.status(), StatusCode::OK);
+        let adv_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(adv.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(adv_json["step_index"], 1);
+        assert_eq!(adv_json["status"], "due");
+    }
+
+    #[tokio::test]
+    async fn milestone5_turf_packets_device_wrapped_and_scripts() {
+        let db = test_db();
+        let steward_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let ring2_cookie = cookie_for(&db, TrustRing::Ring2Vouched);
+        let app = build_router(db.clone());
+
+        let sc_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/scripts")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"title":"Door Script","nodes":[{"id":"q1","text":"Support clean water?"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sc_res.status(), StatusCode::OK);
+        let sc_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(sc_res.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let script_id = sc_json["id"].as_str().unwrap();
+
+        // Plaintext packet must be rejected; device-wrapped v3 envelope succeeds
+        let vol_dev = crypto_vault::zk_generate_keypair();
+        let env = crypto_vault::zk_seal_envelope(
+            &vol_dev.public_key_b64u,
+            "turf.zk|demo-ring-2",
+            r#"{"stops":[{"addr":"10 Oak St"}]}"#,
+        )
+        .unwrap();
+        let pk_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/turf/packets")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "Elmont Block 4",
+                            "script_id": script_id,
+                            "assigned_person_id": "demo-ring-2",
+                            "packet_zk_envelope": env,
+                            "stop_count": 15,
+                            "expires_hours": 24
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pk_res.status(), StatusCode::OK);
+        let pk_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(pk_res.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let packet_id = pk_json["id"].as_str().unwrap();
+
+        let vol_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/turf/packets")
+                    .header(header::COOKIE, &ring2_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(vol_get.status(), StatusCode::OK);
+
+        let log_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/turf/packets/{packet_id}/log"))
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &ring2_cookie)
+                    .body(Body::from(
+                        r#"{"target_ref":"stop-1","channel":"door","disposition":"with_us"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(log_res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn milestone6_zero_merge_coalition_split_box_and_counts() {
+        let db = test_db();
+        let steward_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let app = build_router(db.clone());
+        let partner_kp = crypto_vault::zk_generate_keypair();
+
+        let co_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/coalitions")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "title": "County Clean Water Rally",
+                            "description": "Joint rally without merging member lists",
+                            "local_org_label": "Elmont Clean Water",
+                            "partner_org_label": "Nassau Civic Alliance",
+                            "partner_org_pk": partner_kp.public_key_b64u,
+                            "partner_pod_url": "https://partner.example.org"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(co_res.status(), StatusCode::OK);
+        let co_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(co_res.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let cid = co_json["id"].as_str().unwrap();
+
+        let page = app
+            .clone()
+            .oneshot(Request::builder().uri(format!("/c/{cid}")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+
+        let ci = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/coalitions/{cid}/checkin"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"choice":"partner"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ci.status(), StatusCode::OK);
+        let ci_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(ci.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ci_json["partner_count"], 1);
+        assert_eq!(ci_json["combined_count"], 1);
+    }
+
+    #[tokio::test]
+    async fn milestone7_and_8_pledges_voter_lookup_and_zk_sms_inbox() {
+        let dir = std::env::temp_dir().join(format!("gr_m78_test_{}", uuid::Uuid::new_v4()));
+        let db_path = dir.join("pod.db");
+        let signing_path = dir.join("session_signing.key");
+        let mut packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
+        packs.rotate_left(1); // Adult non-youth pack
+        let db = db::PodDb::open_file_zk(&db_path, &signing_path, packs).unwrap();
+        let app = build_router(db.clone());
+        db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                 VALUES ('stew-78', 'Steward-78', '', 4, 'boot', 'with_us', 'D1', 0, 0)",
+                [],
+            ).map_err(|e| e.to_string())?;
+            Ok(())
+        }).unwrap();
+        let cookie = format!("pod_session={}", db.create_session_for_person("stew-78").unwrap());
+        let org_kp = crypto_vault::zk_generate_keypair();
+        let dev_kp = crypto_vault::zk_generate_keypair();
+        let wrap = crypto_vault::zk_wrap_org_secret_for_device(&dev_kp.public_key_b64u, "stew-78", &org_kp.secret_key_bytes).unwrap();
+        db.setup_zk_org("stew-78", &org_kp.public_key_b64u, &dev_kp.public_key_b64u, &wrap).unwrap();
+
+        // 1) Pledge goal + self-logged tally
+        let pg = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pledges")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::from(r#"{"title":"Yard Signs","goal_cents":50000,"donate_url":"https://donate.example.org"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pg.status(), StatusCode::OK);
+        let pg_json: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(pg.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let pid = pg_json["id"].as_str().unwrap();
+        let add = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/pledges/{pid}/add"))
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::from(r#"{"add_cents":2500}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(add.status(), StatusCode::OK);
+
+        // 2) Voter file import (ZK-sealed) + local hash lookup
+        let vf_env = crypto_vault::zk_seal_envelope(&org_kp.public_key_b64u, "voter.zk|1", r#"{"name":"Jane"}"#).unwrap();
+        let vf_imp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/voter-file/import")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "rows": [{ "lookup_hash": "sha256-jane-11003", "precinct": "ED-14", "district": "D2", "zk_envelope": vf_env }]
+                        }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(vf_imp.status(), StatusCode::OK);
+
+        let vf_lkp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/voter-file/lookup")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::from(r#"{"lookup_hash":"sha256-jane-11003"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(vf_lkp.status(), StatusCode::OK);
+
+        // 3) Inbound SMS auto-seals with org_pk so SQLite never stores plaintext
+        let sms_in = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/sms/inbound")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::from(r#"{"thread_hash":"th-1","body":"Where do we park tonight?"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sms_in.status(), StatusCode::OK);
+        let raw_db = std::fs::read(&db_path).unwrap();
+        assert!(!String::from_utf8_lossy(&raw_db).contains("Where do we park tonight?"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

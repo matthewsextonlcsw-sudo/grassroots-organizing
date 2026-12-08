@@ -471,6 +471,7 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
   <button data-tab="vault">6. Ring 3 Vault &amp; Anti-Spy</button>
   <button data-tab="pulse">7. Pulse &amp; Reports</button>
   <button data-tab="ai" id="aiTabBtn" style="display:none;">8. Optional Offline Helper</button>
+  <button type="button" id="langToggleBtn" style="margin-left:auto;background:#e2e8f0;color:#141923;border-radius:8px;padding:6px 10px;font-weight:700;">EN / ES</button>
 </nav>
 
 <div id="liveAlertsBar" style="display:none;background:#fffbeb;border-bottom:2px solid #f59e0b;padding:10px 18px;"></div>
@@ -1023,6 +1024,29 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         <div id="bcStatusMsg" class="small" style="margin-top:8px;"></div>
         <div id="bcHandoffList" style="margin-top:8px;"></div>
         <div id="bcHistoryBox" class="small" style="margin-top:10px;"></div>
+      </div>
+    </div>
+
+    <div class="grid2" style="margin-top:16px;gap:14px;">
+      <div class="card">
+        <h3 style="margin-top:0;">Follow-Up Ladders (Steward Queue)</h3>
+        <div id="laddersDueBox" class="small"></div>
+        <div id="ladderCreateBox" class="card soft" style="margin-top:8px;display:none;">
+          <input id="ladName" placeholder="Ladder name (e.g. Post-Hearing Bring 3)" />
+          <select id="ladTrigger" style="margin-top:4px;">
+            <option value="attended_shift">Trigger: Attended Shift</option>
+            <option value="qr_checkin">Trigger: QR Check-In</option>
+            <option value="signed_petition">Trigger: Signed Petition</option>
+          </select>
+          <input id="ladPrompt" placeholder="Step 1 prompt (e.g. Thank them & ask to bring 3 friends)" style="margin-top:4px;" />
+          <button class="btn soft" id="createLadderBtn" style="margin-top:6px;">Create Ladder</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0;">Zero-Merge Coalitions &amp; Zero-Cut Pledges</h3>
+        <div id="coalitionsListBox" class="small"></div>
+        <div id="pledgeListBox" class="small" style="margin-top:10px;"></div>
       </div>
     </div>
   </section>
@@ -2109,6 +2133,68 @@ function renderPetitionsAndEvents(ringNum) {
   }
   if (typeof updateBroadcastMatchCount === 'function') updateBroadcastMatchCount();
 
+  const ladBox = document.getElementById('laddersDueBox');
+  const ladCreate = document.getElementById('ladderCreateBox');
+  if (ladCreate) ladCreate.style.display = ringNum >= 3 ? 'block' : 'none';
+  if (ladBox) {
+    ladBox.innerHTML = '';
+    const due = (STATE && STATE.ladder_due) || [];
+    if (!due.length) {
+      ladBox.textContent = 'No due follow-up ladder items right now.';
+    } else {
+      for (const item of due.slice(0, 10)) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid #e2e8f0;';
+        const txt = document.createElement('span');
+        txt.textContent = `${item.ladder_name} • ${item.prompt} (ID: ${item.person_id.slice(0, 8)}…)`;
+        const btn = document.createElement('button');
+        btn.className = 'btn soft';
+        btn.style.padding = '3px 8px';
+        btn.textContent = 'Mark Sent';
+        btn.addEventListener('click', async () => {
+          await apiPost('/api/ladders/queue/' + encodeURIComponent(item.id) + '/advance', {});
+          await loadState();
+        });
+        row.appendChild(txt);
+        row.appendChild(btn);
+        ladBox.appendChild(row);
+      }
+    }
+  }
+
+  const coBox = document.getElementById('coalitionsListBox');
+  if (coBox) {
+    coBox.innerHTML = '';
+    const cols = (STATE && STATE.coalitions) || [];
+    if (!cols.length) {
+      coBox.textContent = 'No coalition events yet (member lists never merge).';
+    } else {
+      for (const c of cols.slice(0, 4)) {
+        const div = document.createElement('div');
+        div.style.marginBottom = '6px';
+        const a = document.createElement('a');
+        a.href = '/c/' + encodeURIComponent(c.id);
+        a.target = '_blank';
+        a.textContent = `${c.title} (${c.combined_count} combined)`;
+        div.appendChild(a);
+        coBox.appendChild(div);
+      }
+    }
+  }
+
+  const plBox = document.getElementById('pledgeListBox');
+  if (plBox) {
+    plBox.innerHTML = '';
+    const pledges = (STATE && STATE.pledge_goals) || [];
+    for (const p of pledges.slice(0, 4)) {
+      const pct = p.goal_cents > 0 ? Math.min(100, Math.round((p.raised_cents * 100) / p.goal_cents)) : 0;
+      const d = document.createElement('div');
+      d.style.marginBottom = '6px';
+      d.textContent = `${p.title}: $${(p.raised_cents / 100).toFixed(0)} / $${(p.goal_cents / 100).toFixed(0)} (${pct}%)`;
+      plBox.appendChild(d);
+    }
+  }
+
   const petList = document.getElementById('petitionsListBox');
   const pets = (STATE && STATE.petitions) ? STATE.petitions : [];
   if (petList) {
@@ -2538,6 +2624,66 @@ document.getElementById('bcSaveCfgBtn').addEventListener('click', async () => {
   msg.textContent = res.error ? res.error : `Saved ${provider} sender config (${zkEnv ? 'ZK-sealed' : 'encrypted'}).`;
   await loadState();
 });
+
+const createLadBtn = document.getElementById('createLadderBtn');
+if (createLadBtn) {
+  createLadBtn.addEventListener('click', async () => {
+    const name = document.getElementById('ladName').value.trim();
+    const trigger_event = document.getElementById('ladTrigger').value;
+    const prompt = document.getElementById('ladPrompt').value.trim();
+    if (!name || !prompt) return;
+    await apiPost('/api/ladders', { name, trigger_event, steps: [{ delay_hours: 0, prompt }] });
+    document.getElementById('ladName').value = '';
+    document.getElementById('ladPrompt').value = '';
+    await loadState();
+  });
+}
+
+(function initWebLangToggle() {
+  const ES_TABS = {
+    'org-dash': 'Panel Org',
+    'mobius': '1. Tablero Möbius',
+    'checkin': '2. Registro QR',
+    'actions': '2b. Peticiones y Turnos',
+    'fence': '3. Indecisos',
+    'maps': '4. Mapa de Caminata',
+    'speak': '5. Testimonio 3-Min',
+    'vault': '6. Bóveda Ring 3',
+    'pulse': '7. Pulso y Reportes',
+    'ai': '8. Ayudante Local'
+  };
+  const EN_TABS = {
+    'org-dash': 'Org Dashboard',
+    'mobius': '1. Möbius Board',
+    'checkin': '2. QR Check-In & Rides',
+    'actions': '2b. Petitions & Shifts',
+    'fence': '3. On-the-Fence Queue',
+    'maps': '4. Interactive Map & Walk Arrows',
+    'speak': '5. Speak-Up Teleprompter',
+    'vault': '6. Ring 3 Vault & Anti-Spy',
+    'pulse': '7. Pulse & Reports',
+    'ai': '8. Optional Offline Helper'
+  };
+  function applyLang(lang) {
+    const map = lang === 'es' ? ES_TABS : EN_TABS;
+    document.querySelectorAll('#tabNav button[data-tab]').forEach(btn => {
+      const k = btn.getAttribute('data-tab');
+      if (map[k]) btn.textContent = map[k];
+    });
+    const tBtn = document.getElementById('langToggleBtn');
+    if (tBtn) tBtn.textContent = lang === 'es' ? 'ES → EN' : 'EN → ES';
+  }
+  const btn = document.getElementById('langToggleBtn');
+  if (btn) {
+    let cur = localStorage.getItem('gr_lang') || 'en';
+    applyLang(cur);
+    btn.addEventListener('click', () => {
+      cur = cur === 'en' ? 'es' : 'en';
+      localStorage.setItem('gr_lang', cur);
+      applyLang(cur);
+    });
+  }
+})();
 
 // ================= INTERACTIVE PAN/ZOOM MAP ENGINE (OSRM STREETS + OSM TILES + OFFLINE FALLBACK) =================
 function haversineM(lat1, lng1, lat2, lng2) {

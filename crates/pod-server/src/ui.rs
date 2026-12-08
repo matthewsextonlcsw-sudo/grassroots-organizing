@@ -2247,6 +2247,15 @@ function renderPetitionsAndEvents(ringNum) {
             btnRow.appendChild(zkPktBtn);
           }
         }
+        if (pet.slug) {
+          const shareA = document.createElement('a');
+          shareA.className = 'btn soft';
+          shareA.style.textDecoration = 'none';
+          shareA.target = '_blank';
+          shareA.href = '/p/' + encodeURIComponent(pet.slug);
+          shareA.textContent = 'Public Share Page (/p/' + pet.slug + ')';
+          btnRow.appendChild(shareA);
+        }
         card.appendChild(btnRow);
         petList.appendChild(card);
       }
@@ -2271,6 +2280,7 @@ function renderPetitionsAndEvents(ringNum) {
           <strong>${ev.title}</strong>
           <div class="small">${ev.event_date} &bull; ${ev.neighborhood} ${ev.exact_address ? '(' + ev.exact_address + ')' : ''}</div>
           <p class="small" style="margin:6px 0;">${ev.description}</p>
+          <div style="margin-bottom:6px;"><a class="btn soft" href="/e/${encodeURIComponent(ev.id)}" target="_blank" style="text-decoration:none;">Public Event Link (/e/${ev.id.slice(0, 8)}…)</a></div>
         `;
         for (const sh of (ev.shifts || [])) {
           const shRow = document.createElement('div');

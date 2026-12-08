@@ -392,6 +392,11 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
         .route("/api/broadcasts/dispatch", post(dispatch_broadcast))
         .route("/u/:token", get(unsubscribe_page))
         .route("/api/unsubscribe/:token", post(unsubscribe_api))
+        .route("/p/:slug", get(public_petition_page))
+        .route("/e/:id", get(public_event_page))
+        .route("/rsvp/cancel/:token", get(cancel_rsvp_page))
+        .route("/api/shifts/rsvps/cancel/:token", post(cancel_rsvp_api))
+        .route("/public-action.js", get(serve_public_action_js))
         .route("/print/petition-packet/:id", get(print_petition_packet))
         .route("/api/backup/split-key", post(issue_my_share))
         .route("/api/backup/my-share", post(issue_my_share))
@@ -2127,6 +2132,8 @@ struct SignPetitionReq {
     contact: String,
     #[serde(default)]
     zk_envelope: Option<String>,
+    #[serde(default)]
+    dedup_hash: Option<String>,
 }
 
 async fn sign_petition(
@@ -2144,9 +2151,12 @@ async fn sign_petition(
     if let Some(ref env) = req.zk_envelope {
         validate_len("zk_envelope", env, 4096)?;
     }
+    if let Some(ref dh) = req.dedup_hash {
+        validate_len("dedup_hash", dh, 128)?;
+    }
     let out = state
         .db
-        .sign_petition(
+        .sign_petition_with_dedup(
             &petition_id,
             req.sig_id.as_deref(),
             &req.display_name,
@@ -2154,6 +2164,7 @@ async fn sign_petition(
             &req.comment_text,
             &req.contact,
             req.zk_envelope.as_deref(),
+            req.dedup_hash.as_deref(),
         )
         .map_err(AppError::BadRequest)?;
     Ok(Json(out))
@@ -2694,6 +2705,8 @@ struct ShiftRsvpReq {
     contact: String,
     #[serde(default)]
     zk_envelope: Option<String>,
+    #[serde(default)]
+    allow_waitlist: bool,
 }
 
 async fn rsvp_shift(
@@ -2711,15 +2724,268 @@ async fn rsvp_shift(
     }
     let out = state
         .db
-        .rsvp_for_shift(
+        .rsvp_for_shift_with_waitlist(
             &shift_id,
             req.rsvp_id.as_deref(),
             &req.display_handle,
             &req.contact,
             req.zk_envelope.as_deref(),
+            req.allow_waitlist,
         )
         .map_err(AppError::BadRequest)?;
     Ok(Json(out))
+}
+
+// ---------- Milestone 3: Public Petition & Event Pages, Waitlist & Opaque Self-Cancel ----------
+
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+async fn public_petition_page(
+    State(state): State<AppState>,
+    AxumPath(slug): AxumPath<String>,
+) -> Result<Html<String>, AppError> {
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    let Some(pet) = state.db.get_petition_by_slug(&slug).map_err(AppError::Internal)? else {
+        return Err(AppError::NotFound("Petition not found"));
+    };
+    let pid = pet["id"].as_str().unwrap_or("");
+    let title = pet["title"].as_str().unwrap_or("Petition");
+    let target = pet["target_name"].as_str().unwrap_or("Decision Board");
+    let target_email = pet["target_email"].as_str().unwrap_or("");
+    let demand = pet["demand_body"].as_str().unwrap_or("");
+    let goal = pet["goal_signatures"].as_u64().unwrap_or(100).max(1);
+    let count = pet["signature_count"].as_u64().unwrap_or(0);
+    let pct = ((count * 100) / goal).min(100);
+    let letter_mode = pet["letter_mode"].as_bool().unwrap_or(false);
+    let anon_or_youth = pack.anonymous_mode || pack.youth_mode;
+    let org_pk = pet["zk_org_pk"].as_str().unwrap_or("");
+
+    let mailto_block = if letter_mode && !target_email.is_empty() {
+        let mailto_href = format!(
+            "mailto:{}?subject={}&body={}",
+            url::form_urlencoded::byte_serialize(target_email.as_bytes()).collect::<String>(),
+            url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>(),
+            url::form_urlencoded::byte_serialize(
+                format!("{demand}\n\n[Add 1 sentence in your own voice about why this matters to your block!]").as_bytes()
+            ).collect::<String>(),
+        );
+        format!(
+            "<div style='margin:12px 0;display:flex;gap:8px;flex-wrap:wrap;'><a class='btn sec' href='{}'>Write to the Board (Your Email)</a><button class='btn soft' id='copyLetterBtn' type='button'>Copy Letter Text</button></div>",
+            esc_html(&mailto_href)
+        )
+    } else {
+        String::new()
+    };
+
+    let contact_field = if anon_or_youth {
+        "<p class='small'>Anonymous / Youth Mode active: email &amp; phone are never collected.</p>"
+    } else {
+        "<label>Optional Email or Phone (sealed to Steward key only)</label><input id='pubContact' placeholder='Optional — never shared or sold' />"
+    };
+
+    let html_page = format!(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>{}</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:660px;margin:28px auto;padding:0 16px;background:#f6f7f9;color:#141923;line-height:1.5}}div.card{{background:#fff;border:1px solid #d9e0ea;border-radius:14px;padding:22px;margin-bottom:16px}}h1{{margin:0 0 8px;font-size:25px}}label{{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}}input,textarea{{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:16px;box-sizing:border-box}}.btn{{display:inline-block;padding:11px 16px;border-radius:10px;border:none;background:#14532d;color:#fff;font-weight:700;font-size:15px;cursor:pointer;text-decoration:none}}.btn.sec{{background:#1d4ed8}}.btn.soft{{background:#e2e8f0;color:#141923}}.small{{font-size:14px;color:#525e70}}</style></head><body><div class='card'><div class='small'>{} &bull; Zero-Data Organizing Pod</div><h1>{}</h1><p class='small'>Target: <strong>{}</strong> &bull; <strong id='sigCount'>{}</strong> / {} signatures ({}%)</p><div style='height:9px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:8px 0;'><div style='height:100%;width:{}%;background:#14532d;'></div></div><p id='demandBody'>{}</p>{}</div><div class='card' id='pubPetitionBox' data-pid='{}' data-orgpk='{}' data-anon='{}'><h2>Add Your Name</h2><label>Your Name (or leave blank for anonymous codename)</label><input id='pubName' placeholder='Optional' /><label>Neighborhood or ZIP</label><input id='pubZip' placeholder='e.g. 11003 or District 2' /><label>1 Personal Sentence (optional)</label><textarea id='pubComment' rows='2' placeholder='Why this matters to your block...'></textarea>{}<button class='btn' id='pubSignBtn' style='margin-top:12px;width:100%;'>Sign Petition</button><div id='pubSignMsg' class='small' style='margin-top:10px;'></div><div id='bring3Box' style='display:none;margin-top:12px;padding:12px;background:#dcfce7;border-radius:10px;'><strong>Thank you! Bring 3 Friends:</strong><p class='small' style='margin:4px 0;'>Share this link directly with 3 neighbors (zero tracking links):</p><button class='btn soft' id='copyShareBtn' type='button'>Copy Share Link</button></div></div><script src='/public-action.js'></script></body></html>",
+        esc_html(title),
+        esc_html(&pack.name),
+        esc_html(title),
+        esc_html(target),
+        count,
+        goal,
+        pct,
+        pct,
+        esc_html(demand),
+        mailto_block,
+        esc_html(pid),
+        esc_html(org_pk),
+        if anon_or_youth { "1" } else { "0" },
+        contact_field,
+    );
+    Ok(Html(html_page))
+}
+
+async fn public_event_page(
+    State(state): State<AppState>,
+    AxumPath(event_id): AxumPath<String>,
+) -> Result<Html<String>, AppError> {
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    let Some(ev) = state.db.get_event_public(&event_id).map_err(AppError::Internal)? else {
+        return Err(AppError::NotFound("Event not found"));
+    };
+    let title = ev["title"].as_str().unwrap_or("Event");
+    let desc = ev["description"].as_str().unwrap_or("");
+    let date = ev["event_date"].as_str().unwrap_or("");
+    let neighborhood = ev["neighborhood"].as_str().unwrap_or("");
+    let org_pk = ev["zk_org_pk"].as_str().unwrap_or("");
+    let anon_or_youth = pack.anonymous_mode || pack.youth_mode;
+
+    let mut shifts_html = String::new();
+    if let Some(arr) = ev["shifts"].as_array() {
+        for sh in arr {
+            let sid = sh["id"].as_str().unwrap_or("");
+            let lbl = sh["label"].as_str().unwrap_or("Shift");
+            let st = sh["start_time"].as_str().unwrap_or("");
+            let en = sh["end_time"].as_str().unwrap_or("");
+            let cap = sh["capacity"].as_u64().unwrap_or(15);
+            let spots = sh["spots_left"].as_u64().unwrap_or(0);
+            let wait = sh["waitlist_count"].as_u64().unwrap_or(0);
+            let ics = sh["ics_url"].as_str().unwrap_or("");
+            let btn_lbl = if spots > 0 { "RSVP This Shift" } else { "Join Waitlist" };
+            shifts_html.push_str(&format!(
+                "<div style='border:1px solid #d9e0ea;border-radius:10px;padding:12px;margin:8px 0;'><strong>{}</strong> ({}–{})<div class='small'>{}/{} spots left &bull; {} waitlisted</div><div style='margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;'><button class='btn ev-rsvp-btn' data-sid='{}'>{}</button><a class='btn soft' href='{}'>Add Reminder (.ics)</a></div></div>",
+                esc_html(lbl),
+                esc_html(st),
+                esc_html(en),
+                spots,
+                cap,
+                wait,
+                esc_html(sid),
+                btn_lbl,
+                esc_html(ics),
+            ));
+        }
+    }
+
+    let contact_field = if anon_or_youth {
+        "<p class='small'>Anonymous / Youth Mode active: no email or phone collected. Use the .ics file for 24h &amp; 2h device alarms.</p>"
+    } else {
+        "<label>Optional Email or Phone (for organizer updates only)</label><input id='evContact' placeholder='Optional' />"
+    };
+
+    let html_page = format!(
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>{}</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:660px;margin:28px auto;padding:0 16px;background:#f6f7f9;color:#141923;line-height:1.5}}div.card{{background:#fff;border:1px solid #d9e0ea;border-radius:14px;padding:22px;margin-bottom:16px}}h1{{margin:0 0 8px;font-size:25px}}label{{display:block;font-size:13px;font-weight:700;margin:10px 0 4px}}input{{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font-size:16px;box-sizing:border-box}}.btn{{display:inline-block;padding:10px 14px;border-radius:10px;border:none;background:#14532d;color:#fff;font-weight:700;font-size:15px;cursor:pointer;text-decoration:none}}.btn.soft{{background:#e2e8f0;color:#141923}}.small{{font-size:14px;color:#525e70}}</style></head><body><div class='card'><div class='small'>{} &bull; Zero-Data Event</div><h1>{}</h1><p class='small'><strong>{}</strong> &bull; {}</p><p>{}</p></div><div class='card' id='pubEventBox' data-orgpk='{}' data-anon='{}'><h2>Your Info</h2><label>Your Name or Handle</label><input id='evHandle' placeholder='Optional (blank = anonymous codename)' />{}<h2 style='margin-top:16px;'>Pick a Shift</h2>{}<div id='evRsvpMsg' class='small' style='margin-top:10px;'></div><div id='evBring3Box' style='display:none;margin-top:12px;padding:12px;background:#dcfce7;border-radius:10px;'><strong>You're In! Bring 3 Friends:</strong><p class='small' style='margin:4px 0;'>Share this event directly with 3 neighbors:</p><button class='btn soft' id='copyEvShareBtn' type='button'>Copy Event Link</button></div></div><script src='/public-action.js'></script></body></html>",
+        esc_html(title),
+        esc_html(&pack.name),
+        esc_html(title),
+        esc_html(date),
+        esc_html(neighborhood),
+        esc_html(desc),
+        esc_html(org_pk),
+        if anon_or_youth { "1" } else { "0" },
+        contact_field,
+        shifts_html,
+    );
+    Ok(Html(html_page))
+}
+
+async fn cancel_rsvp_page(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Html<String>, AppError> {
+    let out = state
+        .db
+        .cancel_shift_rsvp_by_token(&token)
+        .map_err(AppError::Internal)?;
+    let ok = out["canceled"].as_bool().unwrap_or(false);
+    let promoted = out["promoted_waitlist"].as_bool().unwrap_or(false);
+    let msg = if ok && promoted {
+        "Your shift RSVP has been canceled, and the next waitlisted volunteer was automatically promoted to confirmed."
+    } else if ok {
+        "Your shift RSVP has been canceled."
+    } else {
+        "Invalid or already-canceled RSVP link."
+    };
+    Ok(Html(format!(
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Shift Cancel</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:540px;margin:48px auto;padding:0 20px;line-height:1.5;color:#111}}div.card{{border:1px solid #d1d5db;border-radius:12px;padding:22px;background:#f9fafb}}</style></head><body><div class='card'><h2>Shift RSVP Status</h2><p>{msg}</p></div></body></html>"
+    )))
+}
+
+async fn cancel_rsvp_api(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let out = state
+        .db
+        .cancel_shift_rsvp_by_token(&token)
+        .map_err(AppError::Internal)?;
+    Ok(Json(out))
+}
+
+async fn serve_public_action_js() -> impl IntoResponse {
+    const JS: &str = r#"(function(){
+async function sha256Hex(str){
+  if(!window.crypto||!window.crypto.subtle) return '';
+  const buf=await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+function b64uToBytes(s){s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';const b=atob(s);const a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a;}
+function bytesToB64u(a){let s='';for(let i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+async function zkSeal(orgPkB64u, aad, pt){
+  const recBytes=b64uToBytes(orgPkB64u);
+  const recKey=await crypto.subtle.importKey('raw',recBytes,{name:'ECDH',namedCurve:'P-256'},false,[]);
+  const eph=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);
+  const ephBytes=new Uint8Array(await crypto.subtle.exportKey('raw',eph.publicKey));
+  const shared=await crypto.subtle.deriveBits({name:'ECDH',public:recKey},eph.privateKey,256);
+  const salt=new Uint8Array(ephBytes.length+recBytes.length);salt.set(ephBytes,0);salt.set(recBytes,ephBytes.length);
+  const hkdfKey=await crypto.subtle.importKey('raw',shared,'HKDF',false,['deriveKey']);
+  const aesKey=await crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt,info:new TextEncoder().encode('grassroots-zk-v3|'+aad)},hkdfKey,{name:'AES-GCM',length:256},false,['encrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(aad)},aesKey,new TextEncoder().encode(pt)));
+  return 'v3.'+bytesToB64u(ephBytes)+'.'+bytesToB64u(iv)+'.'+bytesToB64u(ct);
+}
+const copyLetter=document.getElementById('copyLetterBtn');
+if(copyLetter){copyLetter.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(document.getElementById('demandBody').textContent);copyLetter.textContent='Copied!';}catch{}});}
+const petBox=document.getElementById('pubPetitionBox');
+if(petBox){
+  const signBtn=document.getElementById('pubSignBtn');
+  signBtn.addEventListener('click',async()=>{
+    const pid=petBox.dataset.pid, orgPk=petBox.dataset.orgpk, anon=petBox.dataset.anon==='1';
+    const name=document.getElementById('pubName').value.trim();
+    const zip=document.getElementById('pubZip').value.trim();
+    const comment=document.getElementById('pubComment').value.trim();
+    const contactEl=document.getElementById('pubContact');
+    const contact=(!anon&&contactEl)?contactEl.value.trim():'';
+    const dedupSource=(contact||name||'anon').toLowerCase()+'|'+zip.toLowerCase();
+    const dedupHash=dedupSource==='anon|'? '' : await sha256Hex(pid+'|'+dedupSource);
+    let body={display_name:name,zip_or_district:zip,comment_text:comment,contact,dedup_hash:dedupHash||undefined};
+    if(orgPk&&window.crypto&&window.crypto.subtle){
+      const sigId=crypto.randomUUID?crypto.randomUUID():('sig-'+Date.now());
+      const env=await zkSeal(orgPk,'petition_sig.zk|'+sigId,JSON.stringify({name,zip,comment,contact}));
+      body={sig_id:sigId,display_name:'',zip_or_district:'',comment_text:'',contact:'',zk_envelope:env,dedup_hash:dedupHash||undefined};
+    }
+    const r=await fetch('/api/petitions/'+encodeURIComponent(pid)+'/sign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+    const j=await r.json();
+    const msg=document.getElementById('pubSignMsg');
+    if(!r.ok){msg.textContent=j.error||'Could not sign.';return;}
+    document.getElementById('sigCount').textContent=String(j.total_signatures);
+    msg.textContent='Signed! Total signatures: '+j.total_signatures;
+    document.getElementById('bring3Box').style.display='block';
+  });
+  const shareBtn=document.getElementById('copyShareBtn');
+  if(shareBtn){shareBtn.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(location.href);shareBtn.textContent='Copied!';}catch{}});}
+}
+const evBox=document.getElementById('pubEventBox');
+if(evBox){
+  document.querySelectorAll('.ev-rsvp-btn').forEach(btn=>{
+    btn.addEventListener('click',async()=>{
+      const sid=btn.dataset.sid, orgPk=evBox.dataset.orgpk, anon=evBox.dataset.anon==='1';
+      const handle=document.getElementById('evHandle').value.trim();
+      const contactEl=document.getElementById('evContact');
+      const contact=(!anon&&contactEl)?contactEl.value.trim():'';
+      let body={display_handle:handle,contact,allow_waitlist:true};
+      if(orgPk&&window.crypto&&window.crypto.subtle){
+        const rsvpId=crypto.randomUUID?crypto.randomUUID():('rsvp-'+Date.now());
+        const env=await zkSeal(orgPk,'shift_rsvp.zk|'+rsvpId,JSON.stringify({handle,contact}));
+        body={rsvp_id:rsvpId,display_handle:'',contact:'',zk_envelope:env,allow_waitlist:true};
+      }
+      const r=await fetch('/api/shifts/'+encodeURIComponent(sid)+'/rsvp',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+      const j=await r.json();
+      const msg=document.getElementById('evRsvpMsg');
+      if(!r.ok){msg.textContent=j.error||'Could not RSVP.';return;}
+      msg.textContent=(j.status==='waitlist'?'Added to waitlist! ':'RSVP confirmed! ')+'Save your self-cancel link: '+location.origin+j.cancel_url;
+      document.getElementById('evBring3Box').style.display='block';
+    });
+  });
+  const evShare=document.getElementById('copyEvShareBtn');
+  if(evShare){evShare.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(location.href);evShare.textContent='Copied!';}catch{}});}
+}
+})();"#;
+    ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], JS)
 }
 
 async fn attend_shift_rsvp(
@@ -4752,5 +5018,161 @@ mod tests {
         assert_eq!(dry2_json["skipped_opted_out"], 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn milestone3_public_petition_event_pages_dedup_waitlist_and_self_cancel() {
+        let db = test_db();
+        let steward_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let app = build_router(db.clone());
+
+        // 1) Create a petition with letter_mode + check public /p/:slug page
+        let pet_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/petitions")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"title":"Fix School Water Filters","target_name":"School Board","target_email":"board@example.org","demand_body":"Install lead filters now.","goal_signatures":50,"letter_mode":true}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pet_res.status(), StatusCode::OK);
+        let pet_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(pet_res.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let pet_id = pet_json["id"].as_str().unwrap();
+        let slug = pet_json["slug"].as_str().unwrap();
+
+        let p_page = app
+            .clone()
+            .oneshot(Request::builder().uri(format!("/p/{slug}")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(p_page.status(), StatusCode::OK);
+        let p_html = String::from_utf8(
+            axum::body::to_bytes(p_page.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(p_html.contains("Fix School Water Filters"));
+        assert!(p_html.contains("Write to the Board"));
+        assert!(!p_html.contains("501(c)(3)"));
+
+        // 2) Blind-hash dedup blocks duplicate signing
+        let sig1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/petitions/{pet_id}/sign"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"display_name":"Alex","zip_or_district":"11003","dedup_hash":"hash-abc-123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sig1.status(), StatusCode::OK);
+
+        let sig_dup = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/petitions/{pet_id}/sign"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"display_name":"Alex","zip_or_district":"11003","dedup_hash":"hash-abc-123"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sig_dup.status(), StatusCode::BAD_REQUEST);
+
+        // 3) Create 1-spot event, check /e/:id, RSVP + waitlist, then self-cancel & verify auto-promotion
+        let ev_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/events")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"title":"Library Table","description":"Collect signatures","event_date":"2026-12-22","neighborhood":"Elmont","exact_address":"","shifts":[{"label":"Morning","start_time":"10:00","end_time":"12:00","capacity":1}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ev_res.status(), StatusCode::OK);
+        let ev_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(ev_res.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        let ev_id = ev_json["id"].as_str().unwrap();
+        let shift_id = ev_json["shifts"][0]["id"].as_str().unwrap();
+
+        let e_page = app
+            .clone()
+            .oneshot(Request::builder().uri(format!("/e/{ev_id}")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(e_page.status(), StatusCode::OK);
+
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/shifts/{shift_id}/rsvp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"display_handle":"First","allow_waitlist":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        let r1_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(r1.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r1_json["status"], "confirmed");
+        let cancel_url = r1_json["cancel_url"].as_str().unwrap().to_string();
+
+        let r2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/shifts/{shift_id}/rsvp"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"display_handle":"Second","allow_waitlist":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+        let r2_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(r2.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r2_json["status"], "waitlist");
+
+        // Self-cancel first RSVP -> second waitlisted volunteer is promoted to confirmed
+        let cancel_res = app
+            .oneshot(Request::builder().uri(&cancel_url).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(cancel_res.status(), StatusCode::OK);
+        let cancel_html = String::from_utf8(
+            axum::body::to_bytes(cancel_res.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(cancel_html.contains("automatically promoted"));
     }
 }

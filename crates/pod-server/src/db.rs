@@ -638,6 +638,9 @@ impl PodDb {
         let _ = c.execute("ALTER TABLE ring3_briefs ADD COLUMN zk_envelope TEXT", []);
         let _ = c.execute("ALTER TABLE activity_notes ADD COLUMN zk_envelope TEXT", []);
         let _ = c.execute("ALTER TABLE events ADD COLUMN exact_address_zk TEXT", []);
+        let _ = c.execute("ALTER TABLE petition_signatures ADD COLUMN dedup_hash TEXT", []);
+        let _ = c.execute("ALTER TABLE shift_rsvps ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed'", []);
+        let _ = c.execute("ALTER TABLE shift_rsvps ADD COLUMN cancel_token_hash BLOB", []);
         Ok(())
     }
 
@@ -3844,6 +3847,7 @@ impl PodDb {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn sign_petition(
         &self,
         petition_id: &str,
@@ -3854,6 +3858,30 @@ impl PodDb {
         contact: &str,
         zk_envelope: Option<&str>,
     ) -> Result<serde_json::Value, String> {
+        self.sign_petition_with_dedup(
+            petition_id,
+            explicit_sig_id,
+            display_name,
+            zip_or_district,
+            comment_text,
+            contact,
+            zk_envelope,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_petition_with_dedup(
+        &self,
+        petition_id: &str,
+        explicit_sig_id: Option<&str>,
+        display_name: &str,
+        zip_or_district: &str,
+        comment_text: &str,
+        contact: &str,
+        zk_envelope: Option<&str>,
+        dedup_hash: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
         let pack = self.active_pack()?;
         let has_org_pk = self.zk_org_pk()?.is_some();
 
@@ -3863,6 +3891,11 @@ impl PodDb {
                     .to_string(),
             );
         }
+
+        let clean_dedup = dedup_hash
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .map(String::from);
 
         let sig_id = explicit_sig_id
             .map(str::trim)
@@ -3935,9 +3968,21 @@ impl PodDb {
             if exists == 0 {
                 return Err("Active petition not found".to_string());
             }
+            if let Some(ref dh) = clean_dedup {
+                let dup: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM petition_signatures WHERE petition_id = ?1 AND dedup_hash = ?2",
+                        params![petition_id, dh],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if dup > 0 {
+                    return Err("You have already signed this petition".to_string());
+                }
+            }
             tx.execute(
-                "INSERT INTO petition_signatures (id, petition_id, display_name, zip_or_district, comment_text, contact_enc, zk_envelope, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO petition_signatures (id, petition_id, display_name, zip_or_district, comment_text, contact_enc, zk_envelope, dedup_hash, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     sig_id,
                     petition_id,
@@ -3946,6 +3991,7 @@ impl PodDb {
                     stored_comment,
                     contact_enc,
                     stored_zk,
+                    clean_dedup,
                     now
                 ],
             )
@@ -3964,6 +4010,57 @@ impl PodDb {
                 "total_signatures": total
             }))
         })
+    }
+
+    pub fn get_petition_by_slug(&self, slug: &str) -> Result<Option<serde_json::Value>, String> {
+        let org_pk = self.zk_org_pk()?;
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let row: Option<(String, String, String, String, String, String, u32, i32, String, String)> = c
+            .query_row(
+                "SELECT id, slug, title, target_name, target_email, demand_body, goal_signatures, letter_mode, status, created_at
+                 FROM petitions WHERE slug = ?1 AND status = 'active'",
+                params![slug.trim()],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((id, s, title, target_name, target_email, demand_body, goal, letter_mode, status, created_at)) = row else {
+            return Ok(None);
+        };
+        let sig_count: u32 = c
+            .query_row(
+                "SELECT COUNT(*) FROM petition_signatures WHERE petition_id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        Ok(Some(serde_json::json!({
+            "id": id,
+            "slug": s,
+            "title": title,
+            "target_name": target_name,
+            "target_email": target_email,
+            "demand_body": demand_body,
+            "goal_signatures": goal,
+            "letter_mode": letter_mode != 0,
+            "signature_count": sig_count,
+            "status": status,
+            "created_at": created_at,
+            "zk_org_pk": org_pk
+        })))
     }
 
     pub fn list_petitions(&self, include_signatures: bool) -> Result<Vec<serde_json::Value>, String> {
@@ -4173,6 +4270,25 @@ impl PodDb {
         contact: &str,
         zk_envelope: Option<&str>,
     ) -> Result<serde_json::Value, String> {
+        self.rsvp_for_shift_with_waitlist(
+            shift_id,
+            explicit_rsvp_id,
+            display_handle,
+            contact,
+            zk_envelope,
+            false,
+        )
+    }
+
+    pub fn rsvp_for_shift_with_waitlist(
+        &self,
+        shift_id: &str,
+        explicit_rsvp_id: Option<&str>,
+        display_handle: &str,
+        contact: &str,
+        zk_envelope: Option<&str>,
+        allow_waitlist: bool,
+    ) -> Result<serde_json::Value, String> {
         let pack = self.active_pack()?;
         let has_org_pk = self.zk_org_pk()?.is_some();
 
@@ -4189,6 +4305,8 @@ impl PodDb {
             .map(String::from)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let now = Utc::now().to_rfc3339();
+        let cancel_token = random_token_b64();
+        let cancel_hash = sha256_bytes(&cancel_token);
 
         let (stored_handle, contact_enc, stored_zk) = if let Some(env) = zk_envelope {
             if !is_valid_zk_envelope_format(env) {
@@ -4244,30 +4362,96 @@ impl PodDb {
             };
             let current_count: u32 = tx
                 .query_row(
-                    "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1",
+                    "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1 AND status = 'confirmed'",
                     params![shift_id],
                     |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())?;
-            if current_count >= capacity {
-                return Err("This volunteer shift is already full".to_string());
-            }
+            let status = if current_count >= capacity {
+                if allow_waitlist {
+                    "waitlist"
+                } else {
+                    return Err("This volunteer shift is already full".to_string());
+                }
+            } else {
+                "confirmed"
+            };
             tx.execute(
-                "INSERT INTO shift_rsvps (id, shift_id, event_id, display_handle, contact_enc, zk_envelope, attended, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
-                params![rsvp_id, shift_id, event_id, stored_handle, contact_enc, stored_zk, now],
+                "INSERT INTO shift_rsvps (id, shift_id, event_id, display_handle, contact_enc, zk_envelope, attended, status, cancel_token_hash, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9)",
+                params![rsvp_id, shift_id, event_id, stored_handle, contact_enc, stored_zk, status, cancel_hash, now],
             )
             .map_err(|e| e.to_string())?;
-            let spots_left = capacity.saturating_sub(current_count + 1);
+            let new_confirmed = if status == "confirmed" { current_count + 1 } else { current_count };
+            let spots_left = capacity.saturating_sub(new_confirmed);
             Ok(serde_json::json!({
                 "id": rsvp_id,
                 "shift_id": shift_id,
                 "event_id": event_id,
                 "display_handle": stored_handle,
+                "status": status,
                 "spots_left": spots_left,
+                "cancel_token": cancel_token,
+                "cancel_url": format!("/rsvp/cancel/{cancel_token}"),
                 "ics_url": format!("/api/shifts/{shift_id}/ics")
             }))
         })
+    }
+
+    pub fn cancel_shift_rsvp_by_token(&self, raw_token: &str) -> Result<serde_json::Value, String> {
+        let token_hash = sha256_bytes(raw_token.trim());
+        self.with_tx(|tx| {
+            let row: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT id, shift_id, status FROM shift_rsvps WHERE cancel_token_hash = ?1 AND status <> 'canceled'",
+                    params![token_hash],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((rsvp_id, shift_id, old_status)) = row else {
+                return Ok(serde_json::json!({ "canceled": false, "promoted_waitlist": false }));
+            };
+            tx.execute(
+                "UPDATE shift_rsvps SET status = 'canceled' WHERE id = ?1",
+                params![rsvp_id],
+            )
+            .map_err(|e| e.to_string())?;
+            let mut promoted = false;
+            if old_status == "confirmed" {
+                let next_wait: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM shift_rsvps WHERE shift_id = ?1 AND status = 'waitlist' ORDER BY created_at ASC LIMIT 1",
+                        params![shift_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if let Some(wait_id) = next_wait {
+                    tx.execute(
+                        "UPDATE shift_rsvps SET status = 'confirmed' WHERE id = ?1",
+                        params![wait_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                    promoted = true;
+                }
+            }
+            Ok(serde_json::json!({
+                "canceled": true,
+                "promoted_waitlist": promoted
+            }))
+        })
+    }
+
+    pub fn get_event_public(&self, event_id: &str) -> Result<Option<serde_json::Value>, String> {
+        let org_pk = self.zk_org_pk()?;
+        let events = self.list_events(false)?;
+        Ok(events.into_iter().find(|e| e["id"] == event_id).map(|mut ev| {
+            if let Some(obj) = ev.as_object_mut() {
+                obj.insert("zk_org_pk".to_string(), serde_json::json!(org_pk));
+            }
+            ev
+        }))
     }
 
     pub fn mark_shift_rsvp_attended(&self, rsvp_id: &str) -> Result<(), String> {
@@ -4331,14 +4515,21 @@ impl PodDb {
             for (sid, label, start_t, end_t, cap) in shift_rows {
                 let rsvp_count: u32 = c
                     .query_row(
-                        "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1",
+                        "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1 AND status = 'confirmed'",
+                        params![sid],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                let waitlist_count: u32 = c
+                    .query_row(
+                        "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1 AND status = 'waitlist'",
                         params![sid],
                         |r| r.get(0),
                     )
                     .unwrap_or(0);
                 let attended_count: u32 = c
                     .query_row(
-                        "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1 AND attended = 1",
+                        "SELECT COUNT(*) FROM shift_rsvps WHERE shift_id = ?1 AND attended = 1 AND status = 'confirmed'",
                         params![sid],
                         |r| r.get(0),
                     )
@@ -4346,7 +4537,7 @@ impl PodDb {
                 let rsvps = if include_roster {
                     let mut r_stmt = c
                         .prepare(
-                            "SELECT id, display_handle, attended, zk_envelope, created_at FROM shift_rsvps WHERE shift_id = ?1 ORDER BY created_at ASC",
+                            "SELECT id, display_handle, attended, zk_envelope, status, created_at FROM shift_rsvps WHERE shift_id = ?1 AND status <> 'canceled' ORDER BY created_at ASC",
                         )
                         .map_err(|e| e.to_string())?;
                     let rr = r_stmt
@@ -4356,7 +4547,8 @@ impl PodDb {
                                 "display_handle": r.get::<_, String>(1)?,
                                 "attended": r.get::<_, i32>(2)? != 0,
                                 "zk_envelope": r.get::<_, Option<String>>(3)?,
-                                "created_at": r.get::<_, String>(4)?
+                                "status": r.get::<_, String>(4)?,
+                                "created_at": r.get::<_, String>(5)?
                             }))
                         })
                         .map_err(|e| e.to_string())?;
@@ -4371,6 +4563,7 @@ impl PodDb {
                     "end_time": end_t,
                     "capacity": cap,
                     "rsvp_count": rsvp_count,
+                    "waitlist_count": waitlist_count,
                     "attended_count": attended_count,
                     "spots_left": cap.saturating_sub(rsvp_count),
                     "ics_url": format!("/api/shifts/{sid}/ics"),

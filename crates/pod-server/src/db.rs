@@ -586,6 +586,41 @@ impl PodDb {
                 steward_person_id TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (new_org_pk, steward_person_id)
+            );
+            CREATE TABLE IF NOT EXISTS sender_configs (
+                id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                label TEXT NOT NULL,
+                config_enc TEXT NOT NULL DEFAULT '',
+                zk_envelope TEXT,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS announcements (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                audience_ring INTEGER NOT NULL DEFAULT 1,
+                author_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS broadcasts (
+                id TEXT PRIMARY KEY,
+                channel TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                segment_label TEXT NOT NULL,
+                recipient_count INTEGER NOT NULL DEFAULT 0,
+                sent_count INTEGER NOT NULL DEFAULT 0,
+                failed_count INTEGER NOT NULL DEFAULT 0,
+                dry_run INTEGER NOT NULL DEFAULT 0,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS unsubscribes (
+                person_id TEXT PRIMARY KEY,
+                token_hash BLOB NOT NULL UNIQUE,
+                opted_out INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
             );",
         )?;
         let _ = c.execute(
@@ -4419,5 +4454,288 @@ impl PodDb {
             loc = esc_ics(&location),
         );
         Ok((format!("shift-{shift_id}.ics"), ics))
+    }
+
+    // ---------- Milestone 2: BYO-Sender Broadcasts, Zero-PII Feed & Opaque Unsubscribe ----------
+
+    pub fn save_sender_config(
+        &self,
+        explicit_id: Option<&str>,
+        provider: &str,
+        label: &str,
+        config_json: &str,
+        zk_envelope: Option<&str>,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let prov = provider.trim().to_ascii_lowercase();
+        if !matches!(prov.as_str(), "resend" | "postmark" | "twilio" | "zero_pii_feed") {
+            return Err("Provider must be resend, postmark, twilio, or zero_pii_feed".to_string());
+        }
+        let cfg_id = explicit_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| format!("sender-{prov}"));
+        let has_org_pk = self.zk_org_pk()?.is_some();
+        let (config_enc, stored_zk) = if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope format".to_string());
+            }
+            (String::new(), Some(env.to_string()))
+        } else {
+            if self.zk_mode && has_org_pk {
+                return Err(
+                    "Zero-Knowledge mode requires client-encrypted zk_envelope for sender configs"
+                        .to_string(),
+                );
+            }
+            let enc = encrypt_field_aad(
+                &self.master_key,
+                &format!("sender_configs.config_enc|{cfg_id}"),
+                config_json,
+            )
+            .map_err(|e| e.to_string())?;
+            (enc, None)
+        };
+        let now = Utc::now().to_rfc3339();
+        let lbl = if label.trim().is_empty() {
+            prov.clone()
+        } else {
+            label.trim().to_string()
+        };
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO sender_configs (id, provider, label, config_enc, zk_envelope, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![cfg_id, prov, lbl, config_enc, stored_zk, now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('SENDER_CONFIG_SAVED', ?1, ?2)",
+                params![format!("actor={actor_id} provider={prov}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": cfg_id,
+                "provider": prov,
+                "label": lbl,
+                "zk_envelope": stored_zk,
+                "has_server_enc": !config_enc.is_empty(),
+                "updated_at": now
+            }))
+        })
+    }
+
+    pub fn list_sender_configs(&self) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT id, provider, label, config_enc, zk_envelope, updated_at
+                 FROM sender_configs ORDER BY updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let enc: String = r.get(3)?;
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "provider": r.get::<_, String>(1)?,
+                    "label": r.get::<_, String>(2)?,
+                    "has_server_enc": !enc.is_empty(),
+                    "zk_envelope": r.get::<_, Option<String>>(4)?,
+                    "updated_at": r.get::<_, String>(5)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn create_announcement(
+        &self,
+        title: &str,
+        body: &str,
+        audience_ring: u8,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let pack = self.active_pack()?;
+        validate_c3_text_nonpartisan(pack.org_mode, title).map_err(|e| e.to_string())?;
+        validate_c3_text_nonpartisan(pack.org_mode, body).map_err(|e| e.to_string())?;
+        let ring = audience_ring.clamp(1, 4);
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO announcements (id, title, body, audience_ring, author_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, title.trim(), body.trim(), ring, actor_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ANNOUNCEMENT_PUBLISHED', ?1, ?2)",
+                params![format!("actor={actor_id} ring={ring}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": id,
+                "title": title.trim(),
+                "body": body.trim(),
+                "audience_ring": ring,
+                "created_at": now
+            }))
+        })
+    }
+
+    pub fn list_announcements(&self, max_ring: u8) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT id, title, body, audience_ring, created_at
+                 FROM announcements WHERE audience_ring <= ?1 ORDER BY created_at DESC LIMIT 50",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![max_ring], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "title": r.get::<_, String>(1)?,
+                    "body": r.get::<_, String>(2)?,
+                    "audience_ring": r.get::<_, u8>(3)?,
+                    "created_at": r.get::<_, String>(4)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn ensure_unsub_token(&self, person_id: &str) -> Result<String, String> {
+        let raw_token = random_token_b64();
+        let token_hash = sha256_bytes(&raw_token);
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            let existing: Option<i32> = tx
+                .query_row(
+                    "SELECT opted_out FROM unsubscribes WHERE person_id = ?1",
+                    params![person_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let opted = existing.unwrap_or(0);
+            tx.execute(
+                "INSERT OR REPLACE INTO unsubscribes (person_id, token_hash, opted_out, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![person_id, token_hash, opted, now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(raw_token)
+        })
+    }
+
+    pub fn opt_out_by_token(&self, raw_token: &str) -> Result<bool, String> {
+        let token_hash = sha256_bytes(raw_token.trim());
+        let now = Utc::now().to_rfc3339();
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let updated = c
+            .execute(
+                "UPDATE unsubscribes SET opted_out = 1, updated_at = ?1 WHERE token_hash = ?2",
+                params![now, token_hash],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(updated > 0)
+    }
+
+    pub fn list_opted_out_person_ids(&self) -> Result<Vec<String>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT person_id FROM unsubscribes WHERE opted_out = 1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_broadcast(
+        &self,
+        channel: &str,
+        provider: &str,
+        subject: &str,
+        segment_label: &str,
+        recipient_count: u32,
+        sent_count: u32,
+        failed_count: u32,
+        dry_run: bool,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO broadcasts (id, channel, provider, subject, segment_label, recipient_count, sent_count, failed_count, dry_run, created_by, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id,
+                    channel,
+                    provider,
+                    subject.trim(),
+                    segment_label.trim(),
+                    recipient_count,
+                    sent_count,
+                    failed_count,
+                    dry_run as i32,
+                    actor_id,
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('BROADCAST_DISPATCHED', ?1, ?2)",
+                params![
+                    format!("actor={actor_id} channel={channel} provider={provider} count={recipient_count} dry_run={dry_run}"),
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": id,
+                "channel": channel,
+                "provider": provider,
+                "subject": subject.trim(),
+                "segment_label": segment_label.trim(),
+                "recipient_count": recipient_count,
+                "sent_count": sent_count,
+                "failed_count": failed_count,
+                "dry_run": dry_run,
+                "created_at": now
+            }))
+        })
+    }
+
+    pub fn list_broadcasts(&self) -> Result<Vec<serde_json::Value>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare(
+                "SELECT id, channel, provider, subject, segment_label, recipient_count, sent_count, failed_count, dry_run, created_at
+                 FROM broadcasts ORDER BY created_at DESC LIMIT 30",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(serde_json::json!({
+                    "id": r.get::<_, String>(0)?,
+                    "channel": r.get::<_, String>(1)?,
+                    "provider": r.get::<_, String>(2)?,
+                    "subject": r.get::<_, String>(3)?,
+                    "segment_label": r.get::<_, String>(4)?,
+                    "recipient_count": r.get::<_, u32>(5)?,
+                    "sent_count": r.get::<_, u32>(6)?,
+                    "failed_count": r.get::<_, u32>(7)?,
+                    "dry_run": r.get::<_, i32>(8)? != 0,
+                    "created_at": r.get::<_, String>(9)?
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 }

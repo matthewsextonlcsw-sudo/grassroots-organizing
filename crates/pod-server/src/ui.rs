@@ -953,6 +953,78 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
         </div>
       </div>
     </div>
+
+    <div class="card" style="margin-top:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <h2 style="margin:0;">Broadcast Studio (BYO-Sender &amp; Zero-PII Feed)</h2>
+        <a class="btn soft" href="/feed/announcements.xml" target="_blank" style="text-decoration:none;">Public RSS Feed (.xml)</a>
+      </div>
+      <p class="small">We never pool lists or touch your sender account. Filter your list locally in RAM and send through your own Resend, Postmark, or Twilio key — or publish a Zero-PII announcement.</p>
+      <div id="announcementsListBox" style="margin-top:8px;"></div>
+
+      <div id="broadcastStudioBox" class="card soft" style="margin-top:12px;display:none;">
+        <h3>Compose Broadcast (Ring 3+)</h3>
+        <div class="grid2" style="gap:10px;">
+          <div>
+            <label class="lbl">Channel</label>
+            <select id="bcChannel">
+              <option value="announcement">Zero-PII Announcement (Works in Youth/Anon Mode)</option>
+              <option value="email">Email (BYO Resend / Postmark)</option>
+              <option value="sms">SMS (BYO Twilio)</option>
+            </select>
+          </div>
+          <div>
+            <label class="lbl">Provider</label>
+            <select id="bcProvider">
+              <option value="zero_pii_feed">Zero-PII Feed</option>
+              <option value="resend">Resend (Email)</option>
+              <option value="postmark">Postmark (Email)</option>
+              <option value="twilio">Twilio (SMS)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2" style="gap:10px;margin-top:6px;">
+          <div>
+            <label class="lbl">Filter Stance (Local RAM)</label>
+            <select id="bcStance">
+              <option value="all">All Eligible Supporters</option>
+              <option value="with_us">With Us Only</option>
+              <option value="on_the_fence">On the Fence Only</option>
+            </select>
+          </div>
+          <div>
+            <label class="lbl">Filter District (Optional)</label>
+            <input id="bcDistrict" placeholder="e.g. District 2" />
+          </div>
+        </div>
+        <div id="bcMatchCount" class="small" style="margin:6px 0;font-weight:600;"></div>
+        <label class="lbl">Subject / Headline</label>
+        <input id="bcSubject" placeholder="e.g. Hearing Tonight at 6 PM — Need 12 Speakers" />
+        <label class="lbl">Message Body</label>
+        <textarea id="bcBody" rows="3" placeholder="Plain everyday words — nonpartisan guardrails apply automatically."></textarea>
+
+        <div class="grid2" style="gap:10px;margin-top:6px;">
+          <div>
+            <label class="lbl">Your Own API Key / Token (Optional for Dry-Run)</label>
+            <input id="bcApiKey" type="password" placeholder="re_... or Postmark/Twilio token" />
+          </div>
+          <div>
+            <label class="lbl">Your From Email / Twilio Number + SID</label>
+            <input id="bcFrom" placeholder="organizers@yourgroup.org or +15165550100" />
+            <input id="bcSid" placeholder="Twilio AC... SID (SMS only)" style="margin-top:4px;" />
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">
+          <button class="btn soft" id="bcDryRunBtn">Dry-Run Preview</button>
+          <button class="btn" id="bcSendBtn">Send via My Own Sender</button>
+          <button class="btn sec" id="bcHandoffBtn">$0 Personal Handoff Queue</button>
+          <button class="btn soft" id="bcSaveCfgBtn">Save Sender Key to ZK Vault</button>
+        </div>
+        <div id="bcStatusMsg" class="small" style="margin-top:8px;"></div>
+        <div id="bcHandoffList" style="margin-top:8px;"></div>
+        <div id="bcHistoryBox" class="small" style="margin-top:10px;"></div>
+      </div>
+    </div>
   </section>
 
   <!-- TAB 6: RING 3 VAULT & ANTI-SPY -->
@@ -1997,8 +2069,45 @@ document.getElementById('pulseBtn').addEventListener('click', async () => {
 function renderPetitionsAndEvents(ringNum) {
   const createPetBox = document.getElementById('createPetitionBox');
   const createEvBox = document.getElementById('createEventBox');
+  const bcBox = document.getElementById('broadcastStudioBox');
   if (createPetBox) createPetBox.style.display = ringNum >= 3 ? 'block' : 'none';
   if (createEvBox) createEvBox.style.display = ringNum >= 3 ? 'block' : 'none';
+  if (bcBox) bcBox.style.display = ringNum >= 3 ? 'block' : 'none';
+
+  const annList = document.getElementById('announcementsListBox');
+  const anns = (STATE && STATE.announcements) ? STATE.announcements : [];
+  if (annList) {
+    annList.innerHTML = '';
+    if (!anns.length) {
+      const p = document.createElement('p');
+      p.className = 'small';
+      p.textContent = 'No public announcements yet.';
+      annList.appendChild(p);
+    } else {
+      for (const a of anns.slice(0, 6)) {
+        const div = document.createElement('div');
+        div.className = 'card soft';
+        div.style.marginBottom = '6px';
+        div.innerHTML = html`<strong>${a.title}</strong><div class="small">${a.body}</div>`;
+        annList.appendChild(div);
+      }
+    }
+  }
+  const bcHist = document.getElementById('bcHistoryBox');
+  if (bcHist && STATE && STATE.broadcasts) {
+    bcHist.innerHTML = '';
+    if (STATE.broadcasts.length) {
+      const h = document.createElement('strong');
+      h.textContent = 'Recent Broadcast Counts (Zero PII stored):';
+      bcHist.appendChild(h);
+      for (const b of STATE.broadcasts.slice(0, 5)) {
+        const line = document.createElement('div');
+        line.textContent = `${b.channel.toUpperCase()} (${b.provider}) • "${b.subject}" • eligible=${b.recipient_count} sent=${b.sent_count}${b.dry_run ? ' [DRY RUN]' : ''}`;
+        bcHist.appendChild(line);
+      }
+    }
+  }
+  if (typeof updateBroadcastMatchCount === 'function') updateBroadcastMatchCount();
 
   const petList = document.getElementById('petitionsListBox');
   const pets = (STATE && STATE.petitions) ? STATE.petitions : [];
@@ -2268,12 +2377,23 @@ document.getElementById('createEventBtn').addEventListener('click', async () => 
       capacity: parseInt(document.getElementById('sh2Cap').value, 10) || 15
     });
   }
+  const exactAddr = document.getElementById('evAddress').value.trim();
+  let evId = undefined;
+  let exactAddrField = exactAddr;
+  let exactAddrZk = undefined;
+  if (exactAddr && STATE.zk && STATE.zk.org_pk && window.crypto && window.crypto.subtle) {
+    evId = crypto.randomUUID ? crypto.randomUUID() : ('ev-' + Date.now());
+    exactAddrZk = await GrassrootsZK.seal(STATE.zk.org_pk, 'events.addr_zk|' + evId, exactAddr);
+    exactAddrField = '';
+  }
   const res = await apiPost('/api/events', {
+    id: evId,
     title: document.getElementById('evTitle').value.trim(),
     description: document.getElementById('evDesc').value.trim(),
     event_date: document.getElementById('evDate').value.trim(),
     neighborhood: document.getElementById('evNeighborhood').value.trim(),
-    exact_address: document.getElementById('evAddress').value.trim(),
+    exact_address: exactAddrField,
+    exact_address_zk: exactAddrZk,
     shifts
   });
   const msg = document.getElementById('evCreateMsg');
@@ -2281,6 +2401,131 @@ document.getElementById('createEventBtn').addEventListener('click', async () => 
   msg.textContent = 'Event & shifts published!';
   document.getElementById('evTitle').value = '';
   document.getElementById('evDesc').value = '';
+  await loadState();
+});
+
+async function getSegmentedRecipientsInRam() {
+  const stance = document.getElementById('bcStance').value;
+  const dist = document.getElementById('bcDistrict').value.trim().toLowerCase();
+  const optedOut = new Set((STATE && STATE.opted_out_person_ids) || []);
+  const people = (STATE && STATE.people) || [];
+  const sk = GrassrootsZK.getUnlockedSk();
+  const orgPk = STATE && STATE.zk && STATE.zk.org_pk;
+  const out = [];
+  for (const p of people) {
+    if (optedOut.has(p.id)) continue;
+    let pStance = p.stance || 'on_the_fence';
+    let pDist = p.district || '';
+    let contact = p.contact_info || '';
+    let handle = p.handle_or_name || 'Supporter';
+    if (p.zk_envelope && sk && orgPk) {
+      try {
+        const opened = JSON.parse(await GrassrootsZK.open(orgPk, sk, 'people.zk|' + p.id, p.zk_envelope));
+        pStance = opened.stance || pStance;
+        pDist = opened.district || pDist;
+        contact = opened.contact || contact;
+        handle = opened.handle || handle;
+      } catch {}
+    }
+    if (stance !== 'all' && pStance !== stance) continue;
+    if (dist && !pDist.toLowerCase().includes(dist)) continue;
+    out.push({ person_id: p.id, handle, destination: contact });
+  }
+  return out;
+}
+
+async function updateBroadcastMatchCount() {
+  const el = document.getElementById('bcMatchCount');
+  if (!el || !STATE) return;
+  const list = await getSegmentedRecipientsInRam();
+  const withContact = list.filter(x => x.destination && x.destination.trim().length > 0).length;
+  el.textContent = `Local RAM Match: ${list.length} supporters (${withContact} with contact info, opted-out auto-excluded)`;
+}
+
+['bcStance', 'bcDistrict'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener('input', updateBroadcastMatchCount);
+  if (el) el.addEventListener('change', updateBroadcastMatchCount);
+});
+
+async function runBroadcastDispatch(dryRun) {
+  const msg = document.getElementById('bcStatusMsg');
+  const channel = document.getElementById('bcChannel').value;
+  const provider = document.getElementById('bcProvider').value;
+  const subject = document.getElementById('bcSubject').value.trim();
+  const body = document.getElementById('bcBody').value.trim();
+  const stance = document.getElementById('bcStance').value;
+  const dist = document.getElementById('bcDistrict').value.trim();
+  const segLabel = `${stance}${dist ? ' • ' + dist : ''}`;
+  const recs = await getSegmentedRecipientsInRam();
+  const res = await apiPost('/api/broadcasts/dispatch', {
+    channel,
+    provider,
+    subject,
+    body,
+    segment_label: segLabel,
+    dry_run: dryRun,
+    api_key: document.getElementById('bcApiKey').value.trim(),
+    account_sid: document.getElementById('bcSid').value.trim(),
+    from_addr: document.getElementById('bcFrom').value.trim(),
+    recipients: recs.map(r => ({ person_id: r.person_id, destination: r.destination }))
+  });
+  if (res.error) { msg.textContent = res.error; return; }
+  if (res.announcement) {
+    msg.textContent = 'Zero-PII Announcement published!';
+  } else if (res.dry_run) {
+    msg.textContent = `Dry-Run OK: ${res.eligible_count} eligible, ${res.skipped_opted_out} opted-out skipped. Unsub link format: ${res.sample_unsub_path}`;
+  } else {
+    msg.textContent = `Dispatched: ${res.sent_count} sent, ${res.failed_count} failed, ${res.skipped_opted_out} opted-out skipped.`;
+  }
+  await loadState();
+}
+
+document.getElementById('bcDryRunBtn').addEventListener('click', () => runBroadcastDispatch(true));
+document.getElementById('bcSendBtn').addEventListener('click', () => runBroadcastDispatch(false));
+document.getElementById('bcHandoffBtn').addEventListener('click', async () => {
+  const list = document.getElementById('bcHandoffList');
+  const subject = document.getElementById('bcSubject').value.trim();
+  const body = document.getElementById('bcBody').value.trim();
+  const recs = (await getSegmentedRecipientsInRam()).filter(r => r.destination);
+  list.innerHTML = '';
+  if (!recs.length) { list.textContent = 'No matching supporters with unlocked contact info.'; return; }
+  for (const r of recs.slice(0, 25)) {
+    const a = document.createElement('a');
+    a.className = 'btn soft';
+    a.style.cssText = 'display:inline-block;margin:3px;text-decoration:none;';
+    const isEmail = r.destination.includes('@');
+    a.href = isEmail
+      ? `mailto:${encodeURIComponent(r.destination)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+      : `sms:${encodeURIComponent(r.destination)}?&body=${encodeURIComponent(body)}`;
+    a.textContent = `${isEmail ? 'Email' : 'Text'} ${r.handle}`;
+    list.appendChild(a);
+  }
+});
+
+document.getElementById('bcSaveCfgBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('bcStatusMsg');
+  const provider = document.getElementById('bcProvider').value;
+  const cfgId = 'sender-' + provider;
+  const cfgJson = JSON.stringify({
+    api_key: document.getElementById('bcApiKey').value.trim(),
+    account_sid: document.getElementById('bcSid').value.trim(),
+    from_addr: document.getElementById('bcFrom').value.trim()
+  });
+  let zkEnv = undefined;
+  let plainCfg = cfgJson;
+  if (STATE.zk && STATE.zk.org_pk && window.crypto && window.crypto.subtle) {
+    zkEnv = await GrassrootsZK.seal(STATE.zk.org_pk, 'sender_configs.zk|' + cfgId, cfgJson);
+    plainCfg = '';
+  }
+  const res = await apiPost('/api/sender-configs', {
+    id: cfgId,
+    provider,
+    label: provider.toUpperCase() + ' Sender',
+    config_json: plainCfg,
+    zk_envelope: zkEnv
+  });
+  msg.textContent = res.error ? res.error : `Saved ${provider} sender config (${zkEnv ? 'ZK-sealed' : 'encrypted'}).`;
   await loadState();
 });
 

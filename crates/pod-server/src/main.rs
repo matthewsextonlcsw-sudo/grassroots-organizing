@@ -386,6 +386,12 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
         .route("/api/shifts/:shift_id/rsvp", post(rsvp_shift))
         .route("/api/shifts/rsvps/:rsvp_id/attend", post(attend_shift_rsvp))
         .route("/api/shifts/:shift_id/ics", get(download_shift_ics))
+        .route("/api/sender-configs", post(save_sender_config))
+        .route("/api/announcements", get(list_announcements).post(create_announcement))
+        .route("/feed/announcements.xml", get(announcements_rss))
+        .route("/api/broadcasts/dispatch", post(dispatch_broadcast))
+        .route("/u/:token", get(unsubscribe_page))
+        .route("/api/unsubscribe/:token", post(unsubscribe_api))
         .route("/print/petition-packet/:id", get(print_petition_packet))
         .route("/api/backup/split-key", post(issue_my_share))
         .route("/api/backup/my-share", post(issue_my_share))
@@ -652,7 +658,8 @@ async fn get_state(
             "ring3_briefs": [],
             "audit_log": [],
             "petitions": state.db.list_petitions(false).map_err(AppError::Internal)?,
-            "events": state.db.list_events(false).map_err(AppError::Internal)?
+            "events": state.db.list_events(false).map_err(AppError::Internal)?,
+            "announcements": state.db.list_announcements(1).map_err(AppError::Internal)?
         })));
     }
 
@@ -894,7 +901,11 @@ async fn get_state(
         "ring3_briefs": briefs,
         "audit_log": audit,
         "petitions": state.db.list_petitions(ring >= 3).map_err(AppError::Internal)?,
-        "events": state.db.list_events(ring >= 2).map_err(AppError::Internal)?
+        "events": state.db.list_events(ring >= 2).map_err(AppError::Internal)?,
+        "announcements": state.db.list_announcements(ring).map_err(AppError::Internal)?,
+        "sender_configs": if ring >= 3 { state.db.list_sender_configs().map_err(AppError::Internal)? } else { vec![] },
+        "broadcasts": if ring >= 3 { state.db.list_broadcasts().map_err(AppError::Internal)? } else { vec![] },
+        "opted_out_person_ids": if ring >= 3 { state.db.list_opted_out_person_ids().map_err(AppError::Internal)? } else { vec![] }
     })))
 }
 
@@ -2252,6 +2263,425 @@ async fn create_event(
         )
         .map_err(AppError::BadRequest)?;
     Ok(Json(ev))
+}
+
+// ---------- Milestone 2: BYO-Sender Broadcasts, Zero-PII Feed & Opaque Unsubscribe ----------
+
+#[derive(Deserialize)]
+struct SaveSenderConfigReq {
+    #[serde(default)]
+    id: Option<String>,
+    provider: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    config_json: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
+}
+
+async fn save_sender_config(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Json(req): Json<SaveSenderConfigReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("provider", &req.provider, 32)?;
+    validate_len("label", &req.label, 80)?;
+    validate_len("config_json", &req.config_json, 4096)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 8192)?;
+    }
+    let out = state
+        .db
+        .save_sender_config(
+            req.id.as_deref(),
+            &req.provider,
+            &req.label,
+            &req.config_json,
+            req.zk_envelope.as_deref(),
+            &s.person_id,
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct CreateAnnouncementReq {
+    title: String,
+    body: String,
+    #[serde(default = "default_ann_ring")]
+    audience_ring: u8,
+}
+
+fn default_ann_ring() -> u8 {
+    1
+}
+
+async fn list_announcements(
+    State(state): State<AppState>,
+    OptionalSession(sess): OptionalSession,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let ring = sess.map(|s| s.ring as u8).unwrap_or(1);
+    let items = state
+        .db
+        .list_announcements(ring)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "announcements": items })))
+}
+
+async fn create_announcement(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<CreateAnnouncementReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if req.title.trim().is_empty() || req.body.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "Announcement title and body cannot be empty".into(),
+        ));
+    }
+    validate_len("title", &req.title, 160)?;
+    validate_len("body", &req.body, 2000)?;
+    let item = state
+        .db
+        .create_announcement(&req.title, &req.body, req.audience_ring, &s.person_id)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(item))
+}
+
+async fn announcements_rss(State(state): State<AppState>) -> Result<Response, AppError> {
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    let items = state.db.list_announcements(1).map_err(AppError::Internal)?;
+    let esc_xml = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    };
+    let mut xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\">\n<channel>\n<title>{}</title>\n<description>Zero-PII Public Announcements</description>\n",
+        esc_xml(&pack.name)
+    );
+    for it in items {
+        let title = it["title"].as_str().unwrap_or("");
+        let body = it["body"].as_str().unwrap_or("");
+        let id = it["id"].as_str().unwrap_or("");
+        let created = it["created_at"].as_str().unwrap_or("");
+        xml.push_str(&format!(
+            "<item><title>{}</title><description>{}</description><guid isPermaLink=\"false\">{}</guid><pubDate>{}</pubDate></item>\n",
+            esc_xml(title),
+            esc_xml(body),
+            esc_xml(id),
+            esc_xml(created)
+        ));
+    }
+    xml.push_str("</channel>\n</rss>\n");
+    Ok((
+        [(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")],
+        xml,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct BroadcastRecipient {
+    person_id: String,
+    destination: String,
+}
+
+#[derive(Deserialize)]
+struct DispatchBroadcastReq {
+    channel: String,
+    provider: String,
+    subject: String,
+    body: String,
+    #[serde(default)]
+    segment_label: String,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    account_sid: String,
+    #[serde(default)]
+    from_addr: String,
+    #[serde(default)]
+    recipients: Vec<BroadcastRecipient>,
+}
+
+fn is_valid_twilio_sid(sid: &str) -> bool {
+    sid.len() == 34 && sid.starts_with("AC") && sid[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn send_via_byo_provider(
+    provider: &str,
+    api_key: &str,
+    account_sid: &str,
+    from_addr: &str,
+    to_addr: &str,
+    subject: &str,
+    body_text: &str,
+) -> Result<(), String> {
+    let prov = provider.to_string();
+    let key = zeroize::Zeroizing::new(api_key.trim().to_string());
+    let sid = account_sid.trim().to_string();
+    let from = from_addr.trim().to_string();
+    let to = to_addr.trim().to_string();
+    let subj = subject.trim().to_string();
+    let body = body_text.to_string();
+
+    tokio::task::spawn_blocking(move || {
+        let curl_bin = if Path::new("/usr/bin/curl").exists() {
+            "/usr/bin/curl"
+        } else {
+            "curl"
+        };
+        let (url, cfg_lines, payload) = match prov.as_str() {
+            "resend" => {
+                let json = serde_json::json!({
+                    "from": from,
+                    "to": [to],
+                    "subject": subj,
+                    "text": body
+                })
+                .to_string();
+                let cfg = format!(
+                    "header = \"Authorization: Bearer {}\"\nheader = \"Content-Type: application/json\"\n",
+                    key.as_str().replace('"', "")
+                );
+                ("https://api.resend.com/emails".to_string(), cfg, json)
+            }
+            "postmark" => {
+                let json = serde_json::json!({
+                    "From": from,
+                    "To": to,
+                    "Subject": subj,
+                    "TextBody": body
+                })
+                .to_string();
+                let cfg = format!(
+                    "header = \"X-Postmark-Server-Token: {}\"\nheader = \"Content-Type: application/json\"\n",
+                    key.as_str().replace('"', "")
+                );
+                ("https://api.postmarkapp.com/email".to_string(), cfg, json)
+            }
+            "twilio" => {
+                if !is_valid_twilio_sid(&sid) {
+                    return Err("Invalid Twilio Account SID".to_string());
+                }
+                let url = format!(
+                    "https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
+                );
+                let form = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("From", &from)
+                    .append_pair("To", &to)
+                    .append_pair("Body", &body)
+                    .finish();
+                let cfg = format!("user = \"{}:{}\"\n", sid, key.as_str().replace('"', ""));
+                (url, cfg, form)
+            }
+            _ => return Err("Unsupported sender provider".to_string()),
+        };
+
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(curl_bin)
+            .args(["-sS", "--fail-with-body", "--max-time", "10", "--config", "-", "--data-binary", "@-", &url])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to invoke curl: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let combined = format!("{cfg_lines}data = {}\n", serde_json::to_string(&payload).unwrap_or_default());
+            let _ = stdin.write_all(combined.as_bytes());
+        }
+        let output = child.wait_with_output().map_err(|e| format!("curl wait failed: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!("Provider HTTP error (status {})", output.status.code().unwrap_or(-1)))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn dispatch_broadcast(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<3>,
+    Json(req): Json<DispatchBroadcastReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    state.check_rate_limit("broadcast_dispatch", &s.person_id, 20)?;
+    let channel = req.channel.trim().to_ascii_lowercase();
+    let provider = req.provider.trim().to_ascii_lowercase();
+    if !matches!(channel.as_str(), "email" | "sms" | "announcement") {
+        return Err(AppError::BadRequest(
+            "Channel must be email, sms, or announcement".into(),
+        ));
+    }
+    if req.subject.trim().is_empty() || req.body.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "Broadcast subject and body cannot be empty".into(),
+        ));
+    }
+    validate_len("subject", &req.subject, 180)?;
+    validate_len("body", &req.body, 4000)?;
+    validate_len("segment_label", &req.segment_label, 120)?;
+
+    let pack = state.db.active_pack().map_err(AppError::Internal)?;
+    core_domain::validate_c3_text_nonpartisan(pack.org_mode, &req.subject)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    core_domain::validate_c3_text_nonpartisan(pack.org_mode, &req.body)
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+
+    if (pack.anonymous_mode || pack.youth_mode) && channel != "announcement" {
+        return Err(AppError::BadRequest(
+            "Anonymous/Youth Mode only permits Zero-PII Announcements (email and SMS are disabled)".into(),
+        ));
+    }
+
+    if channel == "announcement" {
+        let ann = state
+            .db
+            .create_announcement(&req.subject, &req.body, 1, &s.person_id)
+            .map_err(AppError::BadRequest)?;
+        let summary = state
+            .db
+            .record_broadcast(
+                "announcement",
+                "zero_pii_feed",
+                &req.subject,
+                if req.segment_label.trim().is_empty() { "All Public" } else { &req.segment_label },
+                0,
+                1,
+                0,
+                false,
+                &s.person_id,
+            )
+            .map_err(AppError::Internal)?;
+        return Ok(Json(serde_json::json!({
+            "ok": true,
+            "announcement": ann,
+            "broadcast": summary
+        })));
+    }
+
+    if !matches!(provider.as_str(), "resend" | "postmark" | "twilio") {
+        return Err(AppError::BadRequest(
+            "Provider must be resend, postmark, or twilio for email/sms".into(),
+        ));
+    }
+    if !req.dry_run && (req.api_key.trim().is_empty() || req.from_addr.trim().is_empty()) {
+        return Err(AppError::BadRequest(
+            "Your own sender API key and From address/number are required to send live".into(),
+        ));
+    }
+
+    let opted_out: std::collections::HashSet<String> = state
+        .db
+        .list_opted_out_person_ids()
+        .map_err(AppError::Internal)?
+        .into_iter()
+        .collect();
+
+    let mut eligible = Vec::new();
+    let mut skipped_opted_out = 0u32;
+    for r in req.recipients.into_iter().take(500) {
+        if opted_out.contains(&r.person_id) {
+            skipped_opted_out += 1;
+            continue;
+        }
+        if !r.destination.trim().is_empty() {
+            eligible.push(r);
+        }
+    }
+
+    let mut sample_unsub_path = String::new();
+    let mut sent_count = 0u32;
+    let mut failed_count = 0u32;
+    for r in &eligible {
+        let tok = state
+            .db
+            .ensure_unsub_token(&r.person_id)
+            .map_err(AppError::Internal)?;
+        let unsub_path = format!("/u/{tok}");
+        if sample_unsub_path.is_empty() {
+            sample_unsub_path = unsub_path.clone();
+        }
+        if !req.dry_run {
+            let full_body = format!("{}\n\n---\nUnsubscribe / STOP: {}", req.body.trim(), unsub_path);
+            match send_via_byo_provider(
+                &provider,
+                &req.api_key,
+                &req.account_sid,
+                &req.from_addr,
+                &r.destination,
+                &req.subject,
+                &full_body,
+            )
+            .await
+            {
+                Ok(()) => sent_count += 1,
+                Err(_) => failed_count += 1,
+            }
+        }
+    }
+
+    let summary = state
+        .db
+        .record_broadcast(
+            &channel,
+            &provider,
+            &req.subject,
+            &req.segment_label,
+            eligible.len() as u32,
+            sent_count,
+            failed_count,
+            req.dry_run,
+            &s.person_id,
+        )
+        .map_err(AppError::Internal)?;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "dry_run": req.dry_run,
+        "eligible_count": eligible.len(),
+        "skipped_opted_out": skipped_opted_out,
+        "sent_count": sent_count,
+        "failed_count": failed_count,
+        "sample_unsub_path": sample_unsub_path,
+        "broadcast": summary
+    })))
+}
+
+async fn unsubscribe_page(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Html<String>, AppError> {
+    let ok = state
+        .db
+        .opt_out_by_token(&token)
+        .map_err(AppError::Internal)?;
+    let msg = if ok {
+        "You are unsubscribed. This pod has marked your opaque ID as opted out—your email or phone was never pooled."
+    } else {
+        "Invalid or expired unsubscribe link."
+    };
+    Ok(Html(format!(
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Unsubscribe</title><style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:540px;margin:48px auto;padding:0 20px;line-height:1.5;color:#111}}div.card{{border:1px solid #d1d5db;border-radius:12px;padding:22px;background:#f9fafb}}</style></head><body><div class='card'><h2>Unsubscribe Status</h2><p>{msg}</p></div></body></html>"
+    )))
+}
+
+async fn unsubscribe_api(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let ok = state
+        .db
+        .opt_out_by_token(&token)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "opted_out": ok })))
 }
 
 #[derive(Deserialize)]
@@ -4112,6 +4542,214 @@ mod tests {
             .unwrap();
         assert_eq!(ok_commit.status(), StatusCode::OK);
         assert_eq!(db.zk_org_pk().unwrap().as_deref(), Some(new_org.public_key_b64u.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn milestone2_byo_broadcasts_zero_pii_feed_and_opaque_unsub() {
+        // 1) Youth Mode (default hempstead-ny pack) blocks email/sms, allows Zero-PII announcements + RSS, and enforces 501(c)(3)
+        let db = test_db();
+        let steward_cookie = cookie_for(&db, TrustRing::Ring4Steward);
+        let app = build_router(db.clone());
+
+        let blocked_email = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/broadcasts/dispatch")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"channel":"email","provider":"resend","subject":"Hearing","body":"Show up at 6pm","dry_run":true,"recipients":[{"person_id":"p1","destination":"a@example.org"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked_email.status(), StatusCode::BAD_REQUEST);
+
+        let blocked_c3 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/broadcasts/dispatch")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"channel":"announcement","provider":"zero_pii_feed","subject":"Vote for Jane Doe","body":"Elect Jane Doe","dry_run":false,"recipients":[]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(blocked_c3.status(), StatusCode::BAD_REQUEST);
+
+        let ann_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/broadcasts/dispatch")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &steward_cookie)
+                    .body(Body::from(
+                        r#"{"channel":"announcement","provider":"zero_pii_feed","subject":"Water Hearing Tonight","body":"Meet at Town Hall at 6 PM.","dry_run":false,"recipients":[]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ann_ok.status(), StatusCode::OK);
+
+        let rss_res = app
+            .oneshot(Request::builder().uri("/feed/announcements.xml").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(rss_res.status(), StatusCode::OK);
+        let rss = String::from_utf8(
+            axum::body::to_bytes(rss_res.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(rss.contains("Water Hearing Tonight"));
+
+        // 2) Adult ZK Managed Pod: plaintext sender config fails closed; ZK-sealed config succeeds; dry-run + opaque unsubscribe works with zero PII in SQLite
+        let dir = std::env::temp_dir().join(format!("gr_m2_test_{}", uuid::Uuid::new_v4()));
+        let db_path = dir.join("pod.db");
+        let signing_path = dir.join("session_signing.key");
+        let mut packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
+        packs.rotate_left(1); // la-seals-demo (non-youth)
+        let zk_db = db::PodDb::open_file_zk(&db_path, &signing_path, packs).unwrap();
+        let zk_app = build_router(zk_db.clone());
+        zk_db
+            .with_tx(|tx| {
+                tx.execute(
+                    "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                     VALUES ('stew-1', 'Steward-1', '', 4, 'boot', 'with_us', 'D1', 0, 0)",
+                    [],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        let z_cookie = format!("pod_session={}", zk_db.create_session_for_person("stew-1").unwrap());
+        let org_kp = crypto_vault::zk_generate_keypair();
+        let dev_kp = crypto_vault::zk_generate_keypair();
+        let wrap = crypto_vault::zk_wrap_org_secret_for_device(
+            &dev_kp.public_key_b64u,
+            "stew-1",
+            &org_kp.secret_key_bytes,
+        )
+        .unwrap();
+        zk_db
+            .setup_zk_org("stew-1", &org_kp.public_key_b64u, &dev_kp.public_key_b64u, &wrap)
+            .unwrap();
+
+        let bad_cfg = zk_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/sender-configs")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &z_cookie)
+                    .body(Body::from(r#"{"provider":"resend","label":"Main","config_json":"{\"api_key\":\"re_secret\"}"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_cfg.status(), StatusCode::BAD_REQUEST);
+
+        let cfg_env = crypto_vault::zk_seal_envelope(
+            &org_kp.public_key_b64u,
+            "sender_configs.zk|sender-resend",
+            r#"{"api_key":"re_secret_never_on_disk","from_addr":"team@example.org"}"#,
+        )
+        .unwrap();
+        let ok_cfg = zk_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/sender-configs")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &z_cookie)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "id": "sender-resend",
+                            "provider": "resend",
+                            "label": "Resend",
+                            "zk_envelope": cfg_env
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_cfg.status(), StatusCode::OK);
+
+        let dry1 = zk_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/broadcasts/dispatch")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &z_cookie)
+                    .body(Body::from(
+                        r#"{"channel":"email","provider":"resend","subject":"Beach Clean","body":"Join us Saturday","segment_label":"All","dry_run":true,"recipients":[{"person_id":"sup-1","destination":"maria@example.org"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dry1.status(), StatusCode::OK);
+        let dry1_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(dry1.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(dry1_json["eligible_count"], 1);
+        let unsub_path = dry1_json["sample_unsub_path"].as_str().unwrap().to_string();
+        assert!(unsub_path.starts_with("/u/"));
+
+        // Verify zero recipient email or API key is stored in SQLite
+        let raw_db = std::fs::read(&db_path).unwrap();
+        let raw_str = String::from_utf8_lossy(&raw_db);
+        assert!(!raw_str.contains("maria@example.org"));
+        assert!(!raw_str.contains("re_secret_never_on_disk"));
+
+        // Clicking /u/:token opts out sup-1
+        let unsub_res = zk_app
+            .clone()
+            .oneshot(Request::builder().uri(&unsub_path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(unsub_res.status(), StatusCode::OK);
+
+        let dry2 = zk_app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/broadcasts/dispatch")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &z_cookie)
+                    .body(Body::from(
+                        r#"{"channel":"email","provider":"resend","subject":"Beach Clean 2","body":"Join us Sunday","segment_label":"All","dry_run":true,"recipients":[{"person_id":"sup-1","destination":"maria@example.org"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dry2.status(), StatusCode::OK);
+        let dry2_json: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(dry2.into_body(), usize::MAX).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(dry2_json["eligible_count"], 0);
+        assert_eq!(dry2_json["skipped_opted_out"], 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

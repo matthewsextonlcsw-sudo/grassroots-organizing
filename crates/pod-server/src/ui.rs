@@ -2062,6 +2062,81 @@ function renderPetitionsAndEvents(ringNum) {
           pktA.href = '/print/petition-packet/' + encodeURIComponent(pet.id);
           pktA.textContent = 'Print Clerk Packet';
           btnRow.appendChild(pktA);
+
+          if (STATE.zk && STATE.zk.zk_mode) {
+            const zkPktBtn = document.createElement('button');
+            zkPktBtn.className = 'btn sec';
+            zkPktBtn.textContent = 'Print Decrypted Packet (ZK)';
+            zkPktBtn.addEventListener('click', async () => {
+              const sk = GrassrootsZK.getUnlockedSk();
+              const orgPk = STATE.zk && STATE.zk.org_pk;
+              if (!sk || !orgPk) {
+                alert('Unlock your Steward Key Vault first to decrypt signer names locally.');
+                return;
+              }
+              const sigs = pet.signatures || [];
+              const win = window.open('', '_blank', 'noopener');
+              if (!win) { alert('Allow popups to open the printable Clerk Packet.'); return; }
+              const d = win.document;
+              d.title = 'Clerk Petition Packet — ' + (pet.title || 'Petition');
+              const style = d.createElement('style');
+              style.textContent = 'body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:28px auto;padding:0 16px;color:#111}h1{font-size:22px;margin:0 0 6px}p{margin:6px 0}table{width:100%;border-collapse:collapse;margin-top:14px;font-size:14px}th,td{border:1px solid #cbd5e1;padding:7px 9px;text-align:left}th{background:#f1f5f9}@media print{.no-print{display:none}}';
+              d.head.appendChild(style);
+              const printBtn = d.createElement('button');
+              printBtn.className = 'no-print';
+              printBtn.textContent = 'Print / Save PDF';
+              printBtn.style.cssText = 'padding:8px 14px;margin-bottom:14px;cursor:pointer;';
+              printBtn.addEventListener('click', () => win.print());
+              d.body.appendChild(printBtn);
+              const h1 = d.createElement('h1');
+              h1.textContent = pet.title || 'Petition';
+              d.body.appendChild(h1);
+              const meta = d.createElement('p');
+              meta.textContent = `To: ${pet.target_name || 'Decision Board'} • Total Signatures: ${pet.signature_count || sigs.length}`;
+              d.body.appendChild(meta);
+              const demand = d.createElement('p');
+              demand.textContent = pet.demand_body || '';
+              d.body.appendChild(demand);
+              const tbl = d.createElement('table');
+              const thead = d.createElement('thead');
+              const htr = d.createElement('tr');
+              for (const col of ['#', 'Supporter', 'ZIP / District', 'Comment', 'Date']) {
+                const th = d.createElement('th');
+                th.textContent = col;
+                htr.appendChild(th);
+              }
+              thead.appendChild(htr);
+              tbl.appendChild(thead);
+              const tbody = d.createElement('tbody');
+              let idx = 0;
+              for (const s of sigs) {
+                idx += 1;
+                let name = s.display_name || 'Supporter';
+                let zip = s.zip_or_district || '';
+                let comment = s.comment_text || '';
+                if (s.zk_envelope) {
+                  try {
+                    const opened = JSON.parse(await GrassrootsZK.open(orgPk, sk, 'petition_sig.zk|' + s.id, s.zk_envelope));
+                    name = opened.name || name;
+                    zip = opened.zip || zip;
+                    comment = opened.comment || comment;
+                  } catch {
+                    name = '[Unable to decrypt]';
+                  }
+                }
+                const tr = d.createElement('tr');
+                for (const val of [String(idx), name, zip, comment, (s.created_at || '').slice(0, 10)]) {
+                  const td = d.createElement('td');
+                  td.textContent = val;
+                  tr.appendChild(td);
+                }
+                tbody.appendChild(tr);
+              }
+              tbl.appendChild(tbody);
+              d.body.appendChild(tbl);
+            });
+            btnRow.appendChild(zkPktBtn);
+          }
         }
         card.appendChild(btnRow);
         petList.appendChild(card);

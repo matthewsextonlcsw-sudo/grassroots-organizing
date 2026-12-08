@@ -580,6 +580,12 @@ impl PodDb {
                 zk_envelope TEXT,
                 attended INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS zk_rotation_approvals (
+                new_org_pk TEXT NOT NULL,
+                steward_person_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (new_org_pk, steward_person_id)
             );",
         )?;
         let _ = c.execute(
@@ -596,6 +602,7 @@ impl PodDb {
         let _ = c.execute("ALTER TABLE leader_huddle ADD COLUMN zk_envelope TEXT", []);
         let _ = c.execute("ALTER TABLE ring3_briefs ADD COLUMN zk_envelope TEXT", []);
         let _ = c.execute("ALTER TABLE activity_notes ADD COLUMN zk_envelope TEXT", []);
+        let _ = c.execute("ALTER TABLE events ADD COLUMN exact_address_zk TEXT", []);
         Ok(())
     }
 
@@ -712,6 +719,7 @@ impl PodDb {
             }
             }
 
+            if !self.zk_mode {
             for r in &pack.sample_walk_routes {
                 tx.execute(
                     "INSERT INTO walk_routes (id, title, description) VALUES (?1, ?2, ?3)",
@@ -739,6 +747,7 @@ impl PodDb {
                     .map_err(|e| e.to_string())?;
                 }
             }
+            }
 
             if !self.zk_mode {
             for b in &pack.sample_briefs {
@@ -765,6 +774,7 @@ impl PodDb {
             }
             }
 
+            if !self.zk_mode {
             for sa in &pack.staging_areas {
                 tx.execute(
                     "INSERT INTO staging_areas (id, name, address, lat, lng, hours, supplies, captain)
@@ -800,6 +810,7 @@ impl PodDb {
                     ],
                 )
                 .map_err(|e| e.to_string())?;
+            }
             }
 
             if !self.zk_mode {
@@ -877,6 +888,7 @@ impl PodDb {
                 .map_err(|e| e.to_string())?;
             }
 
+            if !self.zk_mode {
             let (note_cat, note_msg, note_lat, note_lng) = if pack.id == "la-seals-demo" {
                 (
                     "parking",
@@ -913,6 +925,7 @@ impl PodDb {
                 ],
             )
             .map_err(|e| e.to_string())?;
+            }
 
             tx.execute(
                 "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('pack_loaded', ?1, ?2)",
@@ -1232,6 +1245,22 @@ impl PodDb {
         rows.collect()
     }
 
+    pub fn list_pod_zk_envelopes(&self) -> Result<HashMap<String, String>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT id, zk_envelope FROM org_pods WHERE zk_envelope IS NOT NULL AND zk_envelope <> ''")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (id, env) = row.map_err(|e| e.to_string())?;
+            map.insert(id, env);
+        }
+        Ok(map)
+    }
+
     pub fn add_pod(
         &self,
         name: &str,
@@ -1240,19 +1269,61 @@ impl PodDb {
         hosting_mode: &str,
         status: &str,
     ) -> Result<OrgPod, String> {
-        let lead_trim = lead.trim().to_string();
-        let members = if lead_trim.is_empty() {
-            vec![]
+        self.add_pod_with_zk(None, name, focus_area, lead, hosting_mode, status, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_pod_with_zk(
+        &self,
+        explicit_id: Option<&str>,
+        name: &str,
+        focus_area: &str,
+        lead: &str,
+        hosting_mode: &str,
+        status: &str,
+        zk_envelope: Option<&str>,
+    ) -> Result<OrgPod, String> {
+        let has_org_pk = self.zk_org_pk()?.is_some();
+        let pod_id = explicit_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let (stored_lead, members, members_json, stored_zk) = if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope format".to_string());
+            }
+            (
+                "[ZK-ENCRYPTED]".to_string(),
+                vec![],
+                "[]".to_string(),
+                Some(env.to_string()),
+            )
         } else {
-            vec![lead_trim.clone()]
+            if self.zk_mode && has_org_pk {
+                return Err(
+                    "Zero-Knowledge mode requires client-encrypted zk_envelope for pods".to_string(),
+                );
+            }
+            let lead_trim = lead.trim().to_string();
+            let members = if lead_trim.is_empty() {
+                vec![]
+            } else {
+                vec![lead_trim.clone()]
+            };
+            let mj = serde_json::to_string(&members).unwrap_or_else(|_| "[]".into());
+            (lead_trim, members, mj, None)
         };
-        let member_count = members.len() as u32;
-        let members_json = serde_json::to_string(&members).unwrap_or_else(|_| "[]".into());
+        let member_count = if stored_zk.is_some() {
+            1
+        } else {
+            members.len() as u32
+        };
         let pod = OrgPod {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: pod_id,
             name: name.trim().to_string(),
             focus_area: focus_area.trim().to_string(),
-            lead: lead_trim,
+            lead: stored_lead,
             hosting_mode: hosting_mode.trim().to_string(),
             status: status.trim().to_string(),
             member_count,
@@ -1260,8 +1331,8 @@ impl PodDb {
         };
         self.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO org_pods (id, name, focus_area, lead, hosting_mode, status, member_count, members_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO org_pods (id, name, focus_area, lead, hosting_mode, status, member_count, members_json, zk_envelope)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     pod.id,
                     pod.name,
@@ -1270,7 +1341,8 @@ impl PodDb {
                     pod.hosting_mode,
                     pod.status,
                     pod.member_count,
-                    members_json
+                    members_json,
+                    stored_zk
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -1284,28 +1356,53 @@ impl PodDb {
     }
 
     pub fn add_pod_member(&self, pod_id: &str, member: &str) -> Result<Option<OrgPod>, String> {
+        self.add_pod_member_with_zk(pod_id, member, None)
+    }
+
+    pub fn add_pod_member_with_zk(
+        &self,
+        pod_id: &str,
+        member: &str,
+        zk_envelope: Option<&str>,
+    ) -> Result<Option<OrgPod>, String> {
+        let has_org_pk = self.zk_org_pk()?.is_some();
+        if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope format".to_string());
+            }
+        } else if self.zk_mode && has_org_pk {
+            return Err(
+                "Zero-Knowledge mode requires client-encrypted zk_envelope for pod roster updates"
+                    .to_string(),
+            );
+        }
         let m_trim = member.trim();
         self.with_tx(|tx| {
-            let row: Option<(String, String, String, String, String, String)> = tx
+            let row: Option<(String, String, String, String, String, String, u32)> = tx
                 .query_row(
-                    "SELECT name, focus_area, lead, hosting_mode, status, members_json FROM org_pods WHERE id = ?1",
+                    "SELECT name, focus_area, lead, hosting_mode, status, members_json, member_count FROM org_pods WHERE id = ?1",
                     params![pod_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some((name, focus_area, lead, hosting_mode, status, mj)) = row else {
+            let Some((name, focus_area, lead, hosting_mode, status, mj, old_count)) = row else {
                 return Ok(None);
             };
-            let mut members: Vec<String> = serde_json::from_str(&mj).unwrap_or_default();
-            if !m_trim.is_empty() && !members.iter().any(|x| x == m_trim) {
-                members.push(m_trim.to_string());
-            }
-            let next_mj = serde_json::to_string(&members).unwrap_or_else(|_| "[]".into());
-            let count = members.len() as u32;
+            let (members, next_mj, count) = if zk_envelope.is_some() {
+                (vec![], "[]".to_string(), old_count.saturating_add(1))
+            } else {
+                let mut members: Vec<String> = serde_json::from_str(&mj).unwrap_or_default();
+                if !m_trim.is_empty() && !members.iter().any(|x| x == m_trim) {
+                    members.push(m_trim.to_string());
+                }
+                let next_mj = serde_json::to_string(&members).unwrap_or_else(|_| "[]".into());
+                let count = members.len() as u32;
+                (members, next_mj, count)
+            };
             tx.execute(
-                "UPDATE org_pods SET members_json = ?1, member_count = ?2 WHERE id = ?3",
-                params![next_mj, count, pod_id],
+                "UPDATE org_pods SET members_json = ?1, member_count = ?2, zk_envelope = COALESCE(?3, zk_envelope) WHERE id = ?4",
+                params![next_mj, count, zk_envelope, pod_id],
             )
             .map_err(|e| e.to_string())?;
             tx.execute(
@@ -1327,26 +1424,51 @@ impl PodDb {
     }
 
     pub fn remove_pod_member(&self, pod_id: &str, member: &str) -> Result<Option<OrgPod>, String> {
+        self.remove_pod_member_with_zk(pod_id, member, None)
+    }
+
+    pub fn remove_pod_member_with_zk(
+        &self,
+        pod_id: &str,
+        member: &str,
+        zk_envelope: Option<&str>,
+    ) -> Result<Option<OrgPod>, String> {
+        let has_org_pk = self.zk_org_pk()?.is_some();
+        if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope format".to_string());
+            }
+        } else if self.zk_mode && has_org_pk {
+            return Err(
+                "Zero-Knowledge mode requires client-encrypted zk_envelope for pod roster updates"
+                    .to_string(),
+            );
+        }
         let m_trim = member.trim();
         self.with_tx(|tx| {
-            let row: Option<(String, String, String, String, String, String)> = tx
+            let row: Option<(String, String, String, String, String, String, u32)> = tx
                 .query_row(
-                    "SELECT name, focus_area, lead, hosting_mode, status, members_json FROM org_pods WHERE id = ?1",
+                    "SELECT name, focus_area, lead, hosting_mode, status, members_json, member_count FROM org_pods WHERE id = ?1",
                     params![pod_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
                 )
                 .optional()
                 .map_err(|e| e.to_string())?;
-            let Some((name, focus_area, lead, hosting_mode, status, mj)) = row else {
+            let Some((name, focus_area, lead, hosting_mode, status, mj, old_count)) = row else {
                 return Ok(None);
             };
-            let mut members: Vec<String> = serde_json::from_str(&mj).unwrap_or_default();
-            members.retain(|x| x != m_trim);
-            let next_mj = serde_json::to_string(&members).unwrap_or_else(|_| "[]".into());
-            let count = members.len() as u32;
+            let (members, next_mj, count) = if zk_envelope.is_some() {
+                (vec![], "[]".to_string(), old_count.saturating_sub(1))
+            } else {
+                let mut members: Vec<String> = serde_json::from_str(&mj).unwrap_or_default();
+                members.retain(|x| x != m_trim);
+                let next_mj = serde_json::to_string(&members).unwrap_or_else(|_| "[]".into());
+                let count = members.len() as u32;
+                (members, next_mj, count)
+            };
             tx.execute(
-                "UPDATE org_pods SET members_json = ?1, member_count = ?2 WHERE id = ?3",
-                params![next_mj, count, pod_id],
+                "UPDATE org_pods SET members_json = ?1, member_count = ?2, zk_envelope = COALESCE(?3, zk_envelope) WHERE id = ?4",
+                params![next_mj, count, zk_envelope, pod_id],
             )
             .map_err(|e| e.to_string())?;
             tx.execute(
@@ -1933,6 +2055,22 @@ impl PodDb {
         Ok(out)
     }
 
+    pub fn list_walk_stop_zk_envelopes(&self) -> Result<HashMap<String, String>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT id, zk_envelope FROM walk_stops WHERE zk_envelope IS NOT NULL AND zk_envelope <> ''")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (id, env) = row.map_err(|e| e.to_string())?;
+            map.insert(id, env);
+        }
+        Ok(map)
+    }
+
     pub fn add_walk_stop(
         &self,
         route_id: &str,
@@ -1942,9 +2080,54 @@ impl PodDb {
         lng: f64,
         notes: &str,
     ) -> Result<WalkStop, String> {
+        self.add_walk_stop_with_zk(route_id, None, label, address, lat, lng, notes, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_walk_stop_with_zk(
+        &self,
+        route_id: &str,
+        explicit_id: Option<&str>,
+        label: &str,
+        address: &str,
+        lat: f64,
+        lng: f64,
+        notes: &str,
+        zk_envelope: Option<&str>,
+    ) -> Result<WalkStop, String> {
         if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lng) {
             return Err("Invalid latitude/longitude".to_string());
         }
+        let has_org_pk = self.zk_org_pk()?.is_some();
+        let stop_id = explicit_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let (stored_label, stored_addr, stored_notes, stored_zk) = if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope format".to_string());
+            }
+            (
+                "[ZK-ENCRYPTED]".to_string(),
+                String::new(),
+                String::new(),
+                Some(env.to_string()),
+            )
+        } else {
+            if self.zk_mode && has_org_pk {
+                return Err(
+                    "Zero-Knowledge mode requires client-encrypted zk_envelope for walk stops"
+                        .to_string(),
+                );
+            }
+            (
+                label.trim().to_string(),
+                address.trim().to_string(),
+                notes.trim().to_string(),
+                None,
+            )
+        };
         self.with_tx(|tx| {
             let count: i64 = tx
                 .query_row(
@@ -1963,23 +2146,22 @@ impl PodDb {
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
-            let id = uuid::Uuid::new_v4().to_string();
             let order = max_order + 1;
             tx.execute(
-                "INSERT INTO walk_stops (id, route_id, stop_order, label, address, lat, lng, stance, notes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'on_the_fence', ?8)",
-                params![id, route_id, order, label.trim(), address.trim(), lat, lng, notes.trim()],
+                "INSERT INTO walk_stops (id, route_id, stop_order, label, address, lat, lng, stance, notes, zk_envelope)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'on_the_fence', ?8, ?9)",
+                params![stop_id, route_id, order, stored_label, stored_addr, lat, lng, stored_notes, stored_zk],
             )
             .map_err(|e| e.to_string())?;
             Ok(WalkStop {
-                id,
+                id: stop_id,
                 order,
-                label: label.trim().to_string(),
-                address: address.trim().to_string(),
+                label: stored_label,
+                address: stored_addr,
                 lat,
                 lng,
                 stance: Stance::OnTheFence,
-                notes: notes.trim().to_string(),
+                notes: stored_notes,
             })
         })
     }
@@ -2228,13 +2410,18 @@ impl PodDb {
 
     pub fn add_pulse(&self, pulse: &PulseCheckin, person_id: &str) -> Result<(), String> {
         pulse.validate().map_err(|e| e.to_string())?;
+        let stored_handle = if self.zk_mode {
+            person_id
+        } else {
+            pulse.person_handle.as_str()
+        };
         self.with_tx(|tx| {
             tx.execute(
                 "INSERT INTO pulse_checkins (id, person_handle, workload, readiness, rest_switch, need_backup, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     pulse.id,
-                    pulse.person_handle,
+                    stored_handle,
                     pulse.workload,
                     pulse.readiness,
                     pulse.rest_switch as i32,
@@ -2372,6 +2559,76 @@ impl PodDb {
 
     // ---------- Ring 3 Briefs (Expiry Enforced + Keyed Canary Hidden from Viewer) ----------
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_ring3_brief(
+        &self,
+        explicit_id: Option<&str>,
+        title: &str,
+        body_template: &str,
+        canary_slot: &str,
+        canary_variants: &[String],
+        hold_to_view: bool,
+        expires_hours: i64,
+        zk_envelope: Option<&str>,
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
+        let has_org_pk = self.zk_org_pk()?.is_some();
+        let brief_id = explicit_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let exp = (Utc::now() + Duration::hours(expires_hours.clamp(1, 720))).to_rfc3339();
+        let vars_json = serde_json::to_string(canary_variants).unwrap_or_else(|_| "[]".into());
+        let (stored_title, body_enc, stored_zk) = if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope format".to_string());
+            }
+            ("[ZK-ENCRYPTED]".to_string(), String::new(), Some(env.to_string()))
+        } else {
+            if self.zk_mode && has_org_pk {
+                return Err(
+                    "Zero-Knowledge mode requires client-encrypted zk_envelope for Ring 3 briefs"
+                        .to_string(),
+                );
+            }
+            let aad = format!("ring3_briefs.body_enc|{brief_id}");
+            let enc = encrypt_field_aad(&self.master_key, &aad, body_template)
+                .map_err(|e| e.to_string())?;
+            (title.trim().to_string(), enc, None)
+        };
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO ring3_briefs (id, title, body_enc, canary_slot, canary_variants_json, hold_to_view, expires_at, zk_envelope)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    brief_id,
+                    stored_title,
+                    body_enc,
+                    canary_slot,
+                    vars_json,
+                    hold_to_view as i32,
+                    exp,
+                    stored_zk
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('RING3_BRIEF_CREATED', ?1, ?2)",
+                params![format!("actor={actor_id} brief_id={brief_id}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "id": brief_id,
+                "title": stored_title,
+                "hold_to_view": hold_to_view,
+                "expires_at": exp,
+                "zk_envelope": stored_zk
+            }))
+        })
+    }
+
     pub fn list_ring3_briefs_for_viewer(
         &self,
         viewer_person_id: &str,
@@ -2380,7 +2637,7 @@ impl PodDb {
         let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c
             .prepare(
-                "SELECT id, title, body_enc, canary_slot, canary_variants_json, hold_to_view, expires_at
+                "SELECT id, title, body_enc, canary_slot, canary_variants_json, hold_to_view, expires_at, zk_envelope
                  FROM ring3_briefs WHERE expires_at > ?1",
             )
             .map_err(|e| e.to_string())?;
@@ -2394,13 +2651,31 @@ impl PodDb {
                     r.get::<_, String>(4)?,
                     r.get::<_, i32>(5)?,
                     r.get::<_, String>(6)?,
+                    r.get::<_, Option<String>>(7)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, title, enc, canary_slot, vars_json, hold, expires_at) =
+            let (id, title, enc, canary_slot, vars_json, hold, expires_at, zk_envelope) =
                 row.map_err(|e| e.to_string())?;
+            let watermark = format!(
+                "CONFIDENTIAL • {} • {}",
+                viewer_person_id,
+                Utc::now().format("%Y-%m-%d %H:%M UTC")
+            );
+            if let Some(env) = zk_envelope.filter(|s| !s.is_empty()) {
+                out.push(serde_json::json!({
+                    "id": id,
+                    "title": title,
+                    "rendered_body": "",
+                    "zk_envelope": env,
+                    "watermark": watermark,
+                    "hold_to_view": hold != 0,
+                    "expires_at": expires_at
+                }));
+                continue;
+            }
             let aad = format!("ring3_briefs.body_enc|{id}");
             let body_template = match decrypt_field_aad(&self.master_key, &aad, &enc) {
                 Ok(b) => b,
@@ -2437,7 +2712,7 @@ impl PodDb {
                 "id": brief.id,
                 "title": brief.title,
                 "rendered_body": rendered,
-                "watermark": format!("CONFIDENTIAL • {} • {}", viewer_person_id, Utc::now().format("%Y-%m-%d %H:%M UTC")),
+                "watermark": watermark,
                 "hold_to_view": brief.hold_to_view,
                 "expires_at": brief.expires_at
             }));
@@ -2640,20 +2915,79 @@ impl PodDb {
         rows.collect()
     }
 
+    pub fn list_staging_area_zk_envelopes(&self) -> Result<HashMap<String, String>, String> {
+        let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = c
+            .prepare("SELECT id, zk_envelope FROM staging_areas WHERE zk_envelope IS NOT NULL AND zk_envelope <> ''")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (id, env) = row.map_err(|e| e.to_string())?;
+            map.insert(id, env);
+        }
+        Ok(map)
+    }
+
     pub fn add_staging_area(&self, sa: StagingArea) -> Result<StagingArea, String> {
+        self.add_staging_area_with_zk(sa, None)
+    }
+
+    pub fn add_staging_area_with_zk(
+        &self,
+        sa: StagingArea,
+        zk_envelope: Option<&str>,
+    ) -> Result<StagingArea, String> {
         if !(-90.0..=90.0).contains(&sa.lat) || !(-180.0..=180.0).contains(&sa.lng) {
             return Err("Invalid latitude/longitude".to_string());
         }
+        let has_org_pk = self.zk_org_pk()?.is_some();
+        let (stored_sa, stored_zk) = if let Some(env) = zk_envelope {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 zk_envelope format".to_string());
+            }
+            (
+                StagingArea {
+                    id: sa.id,
+                    name: "[ZK-ENCRYPTED]".to_string(),
+                    address: String::new(),
+                    lat: sa.lat,
+                    lng: sa.lng,
+                    hours: sa.hours,
+                    supplies: String::new(),
+                    captain: String::new(),
+                },
+                Some(env.to_string()),
+            )
+        } else {
+            if self.zk_mode && has_org_pk {
+                return Err(
+                    "Zero-Knowledge mode requires client-encrypted zk_envelope for staging areas"
+                        .to_string(),
+                );
+            }
+            (sa, None)
+        };
         let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         c.execute(
-            "INSERT INTO staging_areas (id, name, address, lat, lng, hours, supplies, captain)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO staging_areas (id, name, address, lat, lng, hours, supplies, captain, zk_envelope)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
-                sa.id, sa.name, sa.address, sa.lat, sa.lng, sa.hours, sa.supplies, sa.captain
+                stored_sa.id,
+                stored_sa.name,
+                stored_sa.address,
+                stored_sa.lat,
+                stored_sa.lng,
+                stored_sa.hours,
+                stored_sa.supplies,
+                stored_sa.captain,
+                stored_zk
             ],
         )
         .map_err(|e| e.to_string())?;
-        Ok(sa)
+        Ok(stored_sa)
     }
 
     pub fn optimize_walk_route(&self, route_id: &str) -> Result<Vec<WalkStop>, String> {
@@ -2717,7 +3051,7 @@ impl PodDb {
     pub fn list_active_notes(&self) -> rusqlite::Result<Vec<serde_json::Value>> {
         let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut stmt = c.prepare(
-            "SELECT id, category, message, author, lat, lng, created_at FROM activity_notes WHERE active = 1 ORDER BY created_at DESC",
+            "SELECT id, category, message, author, lat, lng, created_at, zk_envelope FROM activity_notes WHERE active = 1 ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(serde_json::json!({
@@ -2728,6 +3062,7 @@ impl PodDb {
                 "lat": r.get::<_, Option<f64>>(4)?,
                 "lng": r.get::<_, Option<f64>>(5)?,
                 "created_at": r.get::<_, String>(6)?,
+                "zk_envelope": r.get::<_, Option<String>>(7)?,
             }))
         })?;
         rows.collect()
@@ -2742,19 +3077,67 @@ impl PodDb {
         lng: Option<f64>,
         actor_person_id: &str,
     ) -> Result<String, String> {
-        let id = uuid::Uuid::new_v4().to_string();
+        self.add_activity_note_with_zk(None, category, message, author, lat, lng, actor_person_id, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_activity_note_with_zk(
+        &self,
+        explicit_id: Option<&str>,
+        category: &str,
+        message: &str,
+        author: &str,
+        lat: Option<f64>,
+        lng: Option<f64>,
+        actor_person_id: &str,
+        zk_envelope: Option<&str>,
+    ) -> Result<String, String> {
+        let has_org_pk = self.zk_org_pk()?.is_some();
+        let id = explicit_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let (stored_msg, stored_author, stored_lat, stored_lng, stored_zk) =
+            if let Some(env) = zk_envelope {
+                if !is_valid_zk_envelope_format(env) {
+                    return Err("Invalid v3 zk_envelope format".to_string());
+                }
+                (
+                    "[ZK-ENCRYPTED]".to_string(),
+                    "[ZK-ENCRYPTED]".to_string(),
+                    None,
+                    None,
+                    Some(env.to_string()),
+                )
+            } else {
+                if self.zk_mode && has_org_pk {
+                    return Err(
+                        "Zero-Knowledge mode requires client-encrypted zk_envelope for activity notes"
+                            .to_string(),
+                    );
+                }
+                (
+                    message.trim().to_string(),
+                    author.trim().to_string(),
+                    lat,
+                    lng,
+                    None,
+                )
+            };
         self.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO activity_notes (id, category, message, author, lat, lng, active, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
+                "INSERT INTO activity_notes (id, category, message, author, lat, lng, active, created_at, zk_envelope)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
                 params![
                     id,
                     category.trim(),
-                    message.trim(),
-                    author.trim(),
-                    lat,
-                    lng,
-                    Utc::now().to_rfc3339()
+                    stored_msg,
+                    stored_author,
+                    stored_lat,
+                    stored_lng,
+                    Utc::now().to_rfc3339(),
+                    stored_zk
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -2780,6 +3163,108 @@ impl PodDb {
     }
 
     // ---------- Phase 0: Zero-Knowledge Managed Pod, Real Export & Encrypted CSV Import ----------
+
+    /// Record a Steward's approval to rotate the organization's ZK public key (requires 2 distinct Stewards).
+    pub fn request_zk_key_rotation(
+        &self,
+        steward_person_id: &str,
+        new_org_pk: &str,
+    ) -> Result<serde_json::Value, String> {
+        zk_validate_public_key(new_org_pk)
+            .map_err(|_| "Invalid P-256 uncompressed new_org_pk".to_string())?;
+        let pk_trim = new_org_pk.trim();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO zk_rotation_approvals (new_org_pk, steward_person_id, created_at)
+                 VALUES (?1, ?2, ?3)",
+                params![pk_trim, steward_person_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+            let count: u32 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM zk_rotation_approvals WHERE new_org_pk = ?1",
+                    params![pk_trim],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ZK_ROTATION_APPROVED', ?1, ?2)",
+                params![format!("steward={steward_person_id} approvals={count}"), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "new_org_pk": pk_trim,
+                "approvals": count,
+                "ready": count >= 2
+            }))
+        })
+    }
+
+    /// Commit a 2-Steward approved org key rotation, replacing `org_pk` and all Steward/Core device wraps.
+    pub fn commit_zk_key_rotation(
+        &self,
+        steward_person_id: &str,
+        new_org_pk: &str,
+        wraps: &[(String, String)],
+    ) -> Result<ZkStateSummary, String> {
+        zk_validate_public_key(new_org_pk)
+            .map_err(|_| "Invalid P-256 uncompressed new_org_pk".to_string())?;
+        if wraps.is_empty() {
+            return Err("Rotation must include at least one wrapped_org_sk for an active Steward".to_string());
+        }
+        for (pid, env) in wraps {
+            if pid.trim().is_empty() || !is_valid_zk_envelope_format(env) {
+                return Err("Every rotation wrap must include a valid person_id and v3 envelope".to_string());
+            }
+        }
+        let pk_trim = new_org_pk.trim();
+        let now = Utc::now().to_rfc3339();
+        self.with_tx(|tx| {
+            let approvals: u32 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM zk_rotation_approvals WHERE new_org_pk = ?1",
+                    params![pk_trim],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if approvals < 2 {
+                return Err(format!(
+                    "Key rotation requires 2 distinct Steward approvals (currently {approvals}/2)"
+                ));
+            }
+            tx.execute(
+                "UPDATE org_state SET zk_org_pk = ?1 WHERE id = 1",
+                params![pk_trim],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM zk_key_wraps", [])
+                .map_err(|e| e.to_string())?;
+            for (pid, env) in wraps {
+                tx.execute(
+                    "INSERT OR REPLACE INTO zk_key_wraps (person_id, wrapped_org_sk, wrapped_by, updated_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![pid.trim(), env.trim(), steward_person_id, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.execute(
+                "DELETE FROM zk_rotation_approvals WHERE new_org_pk = ?1",
+                params![pk_trim],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO audit_log (event_type, detail, created_at) VALUES ('ZK_ORG_KEY_ROTATED', ?1, ?2)",
+                params![format!("steward={steward_person_id} wraps={}", wraps.len()), now],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(ZkStateSummary {
+                zk_mode: self.zk_mode,
+                initialized: true,
+                org_pk: Some(pk_trim.to_string()),
+            })
+        })
+    }
 
     pub fn zk_org_pk(&self) -> Result<Option<String>, String> {
         let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
@@ -3517,6 +4002,7 @@ impl PodDb {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_event_with_shifts(
         &self,
         title: &str,
@@ -3527,7 +4013,34 @@ impl PodDb {
         shifts: &[(String, String, String, u32)],
         actor_id: &str,
     ) -> Result<serde_json::Value, String> {
+        self.create_event_with_shifts_zk(
+            None,
+            title,
+            description,
+            event_date,
+            neighborhood,
+            exact_address,
+            None,
+            shifts,
+            actor_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_event_with_shifts_zk(
+        &self,
+        explicit_id: Option<&str>,
+        title: &str,
+        description: &str,
+        event_date: &str,
+        neighborhood: &str,
+        exact_address: &str,
+        exact_address_zk: Option<&str>,
+        shifts: &[(String, String, String, u32)],
+        actor_id: &str,
+    ) -> Result<serde_json::Value, String> {
         let pack = self.active_pack()?;
+        let has_org_pk = self.zk_org_pk()?.is_some();
         validate_c3_text_nonpartisan(pack.org_mode, title).map_err(|e| e.to_string())?;
         validate_c3_text_nonpartisan(pack.org_mode, description).map_err(|e| e.to_string())?;
         if chrono::NaiveDate::parse_from_str(event_date.trim(), "%Y-%m-%d").is_err() {
@@ -3537,19 +4050,39 @@ impl PodDb {
             return Err("Event must include at least one shift".to_string());
         }
 
-        let event_id = uuid::Uuid::new_v4().to_string();
+        let (stored_addr, stored_addr_zk) = if let Some(env) = exact_address_zk {
+            if !is_valid_zk_envelope_format(env) {
+                return Err("Invalid v3 exact_address_zk envelope format".to_string());
+            }
+            (String::new(), Some(env.to_string()))
+        } else {
+            if self.zk_mode && has_org_pk && !exact_address.trim().is_empty() {
+                return Err(
+                    "Zero-Knowledge mode requires client-encrypted exact_address_zk for event addresses"
+                        .to_string(),
+                );
+            }
+            (exact_address.trim().to_string(), None)
+        };
+
+        let event_id = explicit_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .map(String::from)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let now = Utc::now().to_rfc3339();
         self.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO events (id, title, description, event_date, neighborhood, exact_address, status, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7)",
+                "INSERT INTO events (id, title, description, event_date, neighborhood, exact_address, exact_address_zk, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'active', ?8)",
                 params![
                     event_id,
                     title.trim(),
                     description.trim(),
                     event_date.trim(),
                     neighborhood.trim(),
-                    exact_address.trim(),
+                    stored_addr,
+                    stored_addr_zk,
                     now
                 ],
             )
@@ -3589,7 +4122,8 @@ impl PodDb {
                 "description": description.trim(),
                 "event_date": event_date.trim(),
                 "neighborhood": neighborhood.trim(),
-                "exact_address": exact_address.trim(),
+                "exact_address": if stored_addr_zk.is_some() { "[ZK-ENCRYPTED]".to_string() } else { stored_addr },
+                "exact_address_zk": stored_addr_zk,
                 "shifts": shift_out,
                 "created_at": now
             }))
@@ -3721,11 +4255,11 @@ impl PodDb {
         let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let mut e_stmt = c
             .prepare(
-                "SELECT id, title, description, event_date, neighborhood, exact_address, status, created_at
+                "SELECT id, title, description, event_date, neighborhood, exact_address, status, created_at, exact_address_zk
                  FROM events ORDER BY event_date ASC, created_at DESC",
             )
             .map_err(|e| e.to_string())?;
-        let events: Vec<(String, String, String, String, String, String, String, String)> = e_stmt
+        let events: Vec<(String, String, String, String, String, String, String, String, Option<String>)> = e_stmt
             .query_map([], |r| {
                 Ok((
                     r.get(0)?,
@@ -3736,6 +4270,7 @@ impl PodDb {
                     r.get(5)?,
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
                 ))
             })
             .map_err(|e| e.to_string())?
@@ -3743,7 +4278,7 @@ impl PodDb {
             .map_err(|e| e.to_string())?;
 
         let mut out = Vec::new();
-        for (id, title, description, event_date, neighborhood, exact_address, status, created_at) in events {
+        for (id, title, description, event_date, neighborhood, exact_address, status, created_at, exact_address_zk) in events {
             let mut s_stmt = c
                 .prepare(
                     "SELECT id, label, start_time, end_time, capacity FROM event_shifts WHERE event_id = ?1 ORDER BY start_time ASC",
@@ -3813,7 +4348,14 @@ impl PodDb {
                 "description": description,
                 "event_date": event_date,
                 "neighborhood": neighborhood,
-                "exact_address": if redact_addr { "[Sign in / RSVP for exact location]".to_string() } else { exact_address },
+                "exact_address": if redact_addr {
+                    "[Sign in / RSVP for exact location]".to_string()
+                } else if exact_address_zk.is_some() {
+                    "[ZK-ENCRYPTED]".to_string()
+                } else {
+                    exact_address
+                },
+                "exact_address_zk": if include_roster { exact_address_zk } else { None },
                 "status": status,
                 "created_at": created_at,
                 "shifts": shifts_json

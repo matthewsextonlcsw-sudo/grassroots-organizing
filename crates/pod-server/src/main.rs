@@ -378,6 +378,8 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
         .route("/api/zk/device-key", post(zk_register_device_key))
         .route("/api/zk/wrap-for-member", post(zk_wrap_for_member))
         .route("/api/zk/my-wrap", get(zk_my_wrap))
+        .route("/api/zk/rotate-request", post(zk_rotate_request))
+        .route("/api/zk/rotate-commit", post(zk_rotate_commit))
         .route("/api/petitions", post(create_petition))
         .route("/api/petitions/:id/sign", post(sign_petition))
         .route("/api/events", post(create_event))
@@ -388,7 +390,7 @@ pub fn build_router_with_mode(db: PodDb, demo_mode: bool) -> Router {
         .route("/api/backup/split-key", post(issue_my_share))
         .route("/api/backup/my-share", post(issue_my_share))
         .route("/api/backup/recover-verify", post(verify_recovery_backup))
-        .route("/api/ring3/briefs", get(get_ring3_briefs))
+        .route("/api/ring3/briefs", get(get_ring3_briefs).post(create_ring3_brief))
         .route("/print/action-sheet", get(print_action_sheet))
         .route("/print/flyer", get(print_flyer))
         .route("/print/walk-map", get(print_walk_map))
@@ -797,6 +799,76 @@ async fn get_state(
         vec![]
     };
 
+    let walk_stop_zk = if ring >= 3 {
+        state
+            .db
+            .list_walk_stop_zk_envelopes()
+            .map_err(AppError::Internal)?
+    } else {
+        HashMap::new()
+    };
+    let walk_routes_json: serde_json::Value = {
+        let mut routes_arr = Vec::with_capacity(walk_routes.len());
+        for r in &walk_routes {
+            let mut rv = serde_json::to_value(r).unwrap_or(serde_json::Value::Null);
+            if ring >= 3 {
+                if let Some(stops_arr) = rv.get_mut("stops").and_then(|v| v.as_array_mut()) {
+                    for sv in stops_arr {
+                        if let Some(sid) = sv.get("id").and_then(|v| v.as_str()).map(String::from) {
+                            if let (Some(obj), Some(env)) = (sv.as_object_mut(), walk_stop_zk.get(&sid)) {
+                                obj.insert("zk_envelope".to_string(), serde_json::Value::String(env.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            routes_arr.push(rv);
+        }
+        serde_json::Value::Array(routes_arr)
+    };
+    let staging_zk = if ring >= 3 {
+        state
+            .db
+            .list_staging_area_zk_envelopes()
+            .map_err(AppError::Internal)?
+    } else {
+        HashMap::new()
+    };
+    let staging_json: serde_json::Value = {
+        let enriched: Vec<serde_json::Value> = staging_areas
+            .iter()
+            .map(|sa| {
+                let mut v = serde_json::to_value(sa).unwrap_or(serde_json::Value::Null);
+                if ring >= 3 {
+                    if let (Some(obj), Some(env)) = (v.as_object_mut(), staging_zk.get(&sa.id)) {
+                        obj.insert("zk_envelope".to_string(), serde_json::Value::String(env.clone()));
+                    }
+                }
+                v
+            })
+            .collect();
+        serde_json::Value::Array(enriched)
+    };
+    let pods_json: serde_json::Value = if ring >= 3 {
+        let pod_zk = state
+            .db
+            .list_pod_zk_envelopes()
+            .map_err(AppError::Internal)?;
+        let enriched: Vec<serde_json::Value> = pods
+            .iter()
+            .map(|pod| {
+                let mut v = serde_json::to_value(pod).unwrap_or(serde_json::Value::Null);
+                if let (Some(obj), Some(env)) = (v.as_object_mut(), pod_zk.get(&pod.id)) {
+                    obj.insert("zk_envelope".to_string(), serde_json::Value::String(env.clone()));
+                }
+                v
+            })
+            .collect();
+        serde_json::Value::Array(enriched)
+    } else {
+        serde_json::Value::Array(vec![])
+    };
+
     Ok(Json(serde_json::json!({
         "session": {
             "authenticated": true,
@@ -811,10 +883,10 @@ async fn get_state(
         "campaigns": campaigns,
         "loops": loops,
         "people": people_json,
-        "walk_routes": walk_routes,
-        "staging_areas": staging_areas,
+        "walk_routes": walk_routes_json,
+        "staging_areas": staging_json,
         "activity_notes": activity_notes,
-        "pods": pods,
+        "pods": pods_json,
         "marketing_channels": marketing_channels,
         "ab_pitches": ab_pitches,
         "leader_huddle": leader_huddle,
@@ -903,11 +975,16 @@ async fn add_public_safety_feed(
 
 #[derive(Deserialize)]
 struct CreatePodReq {
+    #[serde(default)]
+    id: Option<String>,
     name: String,
     focus_area: String,
+    #[serde(default)]
     lead: String,
     hosting_mode: String,
     status: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
 }
 
 async fn create_pod(
@@ -918,16 +995,21 @@ async fn create_pod(
     validate_len("name", &req.name, 100)?;
     validate_len("focus_area", &req.focus_area, 150)?;
     validate_len("lead", &req.lead, 64)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 8192)?;
+    }
     let pod = state
         .db
-        .add_pod(
+        .add_pod_with_zk(
+            req.id.as_deref(),
             &req.name,
             &req.focus_area,
             &req.lead,
             &req.hosting_mode,
             &req.status,
+            req.zk_envelope.as_deref(),
         )
-        .map_err(AppError::Internal)?;
+        .map_err(AppError::BadRequest)?;
     Ok(Json(
         serde_json::to_value(pod).map_err(|e| AppError::Internal(e.to_string()))?,
     ))
@@ -935,7 +1017,10 @@ async fn create_pod(
 
 #[derive(Deserialize)]
 struct PodMemberReq {
+    #[serde(default)]
     member: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
 }
 
 async fn add_pod_member(
@@ -945,10 +1030,13 @@ async fn add_pod_member(
     Json(req): Json<PodMemberReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     validate_len("member", &req.member, 64)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 8192)?;
+    }
     let pod = state
         .db
-        .add_pod_member(&id, &req.member)
-        .map_err(AppError::Internal)?
+        .add_pod_member_with_zk(&id, &req.member, req.zk_envelope.as_deref())
+        .map_err(AppError::BadRequest)?
         .ok_or(AppError::NotFound("Pod not found"))?;
     Ok(Json(
         serde_json::to_value(pod).map_err(|e| AppError::Internal(e.to_string()))?,
@@ -962,10 +1050,13 @@ async fn remove_pod_member(
     Json(req): Json<PodMemberReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     validate_len("member", &req.member, 64)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 8192)?;
+    }
     let pod = state
         .db
-        .remove_pod_member(&id, &req.member)
-        .map_err(AppError::Internal)?
+        .remove_pod_member_with_zk(&id, &req.member, req.zk_envelope.as_deref())
+        .map_err(AppError::BadRequest)?
         .ok_or(AppError::NotFound("Pod not found"))?;
     Ok(Json(
         serde_json::to_value(pod).map_err(|e| AppError::Internal(e.to_string()))?,
@@ -1461,11 +1552,18 @@ async fn twist_loop(
 
 #[derive(Deserialize)]
 struct AddStopReq {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     label: String,
+    #[serde(default)]
     address: String,
     lat: f64,
     lng: f64,
+    #[serde(default)]
     notes: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
 }
 
 async fn add_walk_stop(
@@ -1477,15 +1575,20 @@ async fn add_walk_stop(
     validate_len("label", &req.label, 120)?;
     validate_len("address", &req.address, 200)?;
     validate_len("notes", &req.notes, 500)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 8192)?;
+    }
     let stop = state
         .db
-        .add_walk_stop(
+        .add_walk_stop_with_zk(
             &route_id,
+            req.id.as_deref(),
             &req.label,
             &req.address,
             req.lat,
             req.lng,
             &req.notes,
+            req.zk_envelope.as_deref(),
         )
         .map_err(AppError::BadRequest)?;
     Ok(Json(
@@ -1538,14 +1641,21 @@ async fn move_walk_stop(
 
 #[derive(Deserialize)]
 struct AddStagingReq {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     name: String,
+    #[serde(default)]
     address: String,
     lat: f64,
     lng: f64,
     hours: String,
+    #[serde(default)]
     supplies: String,
     #[serde(default)]
     captain: String,
+    #[serde(default)]
+    zk_envelope: Option<String>,
 }
 
 async fn add_staging_area(
@@ -1555,8 +1665,18 @@ async fn add_staging_area(
 ) -> Result<Json<serde_json::Value>, AppError> {
     validate_len("name", &req.name, 120)?;
     validate_len("address", &req.address, 200)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 8192)?;
+    }
+    let sa_id = req
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 64)
+        .map(String::from)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let sa = StagingArea {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: sa_id,
         name: req.name.trim().to_string(),
         address: req.address.trim().to_string(),
         lat: req.lat,
@@ -1571,7 +1691,7 @@ async fn add_staging_area(
     };
     let saved = state
         .db
-        .add_staging_area(sa)
+        .add_staging_area_with_zk(sa, req.zk_envelope.as_deref())
         .map_err(AppError::BadRequest)?;
     Ok(Json(
         serde_json::to_value(saved).map_err(|e| AppError::Internal(e.to_string()))?,
@@ -1580,10 +1700,15 @@ async fn add_staging_area(
 
 #[derive(Deserialize)]
 struct AddNoteReq {
+    #[serde(default)]
+    id: Option<String>,
     category: String,
+    #[serde(default)]
     message: String,
     lat: Option<f64>,
     lng: Option<f64>,
+    #[serde(default)]
+    zk_envelope: Option<String>,
 }
 
 async fn add_activity_note(
@@ -1592,15 +1717,27 @@ async fn add_activity_note(
     Json(req): Json<AddNoteReq>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let msg = req.message.trim();
-    if msg.is_empty() {
+    if msg.is_empty() && req.zk_envelope.is_none() {
         return Err(AppError::BadRequest("Message cannot be empty".into()));
     }
     validate_len("category", &req.category, 32)?;
     validate_len("message", msg, 500)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 8192)?;
+    }
     let id = state
         .db
-        .add_activity_note(&req.category, msg, &s.handle, req.lat, req.lng, &s.person_id)
-        .map_err(AppError::Internal)?;
+        .add_activity_note_with_zk(
+            req.id.as_deref(),
+            &req.category,
+            msg,
+            &s.handle,
+            req.lat,
+            req.lng,
+            &s.person_id,
+            req.zk_envelope.as_deref(),
+        )
+        .map_err(AppError::BadRequest)?;
     Ok(Json(serde_json::json!({ "id": id })))
 }
 
@@ -1866,6 +2003,57 @@ async fn zk_my_wrap(
     Ok(Json(payload))
 }
 
+#[derive(Deserialize)]
+struct ZkRotateRequestReq {
+    new_org_pk: String,
+}
+
+async fn zk_rotate_request(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Json(req): Json<ZkRotateRequestReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("new_org_pk", &req.new_org_pk, 256)?;
+    let out = state
+        .db
+        .request_zk_key_rotation(&s.person_id, &req.new_org_pk)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct ZkRotateWrapEntry {
+    person_id: String,
+    wrapped_org_sk: String,
+}
+
+#[derive(Deserialize)]
+struct ZkRotateCommitReq {
+    new_org_pk: String,
+    wraps: Vec<ZkRotateWrapEntry>,
+}
+
+async fn zk_rotate_commit(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Json(req): Json<ZkRotateCommitReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("new_org_pk", &req.new_org_pk, 256)?;
+    let pairs: Vec<(String, String)> = req
+        .wraps
+        .into_iter()
+        .take(50)
+        .map(|w| (w.person_id, w.wrapped_org_sk))
+        .collect();
+    let summary = state
+        .db
+        .commit_zk_key_rotation(&s.person_id, &req.new_org_pk, &pairs)
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(
+        serde_json::to_value(summary).map_err(|e| AppError::Internal(e.to_string()))?,
+    ))
+}
+
 // ---------- Phase 1: Petitions, Write-to-Board, Events, Shifts & Zero-PII .ics ----------
 
 #[derive(Deserialize)]
@@ -2014,6 +2202,8 @@ fn default_shift_cap() -> u32 {
 
 #[derive(Deserialize)]
 struct CreateEventReq {
+    #[serde(default)]
+    id: Option<String>,
     title: String,
     #[serde(default)]
     description: String,
@@ -2021,6 +2211,8 @@ struct CreateEventReq {
     neighborhood: String,
     #[serde(default)]
     exact_address: String,
+    #[serde(default)]
+    exact_address_zk: Option<String>,
     shifts: Vec<ShiftInput>,
 }
 
@@ -2036,6 +2228,9 @@ async fn create_event(
     validate_len("description", &req.description, 1500)?;
     validate_len("neighborhood", &req.neighborhood, 120)?;
     validate_len("exact_address", &req.exact_address, 200)?;
+    if let Some(ref env) = req.exact_address_zk {
+        validate_len("exact_address_zk", env, 4096)?;
+    }
     let shifts: Vec<(String, String, String, u32)> = req
         .shifts
         .into_iter()
@@ -2044,12 +2239,14 @@ async fn create_event(
         .collect();
     let ev = state
         .db
-        .create_event_with_shifts(
+        .create_event_with_shifts_zk(
+            req.id.as_deref(),
             &req.title,
             &req.description,
             &req.event_date,
             &req.neighborhood,
             &req.exact_address,
+            req.exact_address_zk.as_deref(),
             &shifts,
             &s.person_id,
         )
@@ -2173,6 +2370,60 @@ async fn get_ring3_briefs(
         .list_ring3_briefs_for_viewer(&s.person_id)
         .map_err(AppError::Internal)?;
     Ok(Json(serde_json::json!({ "briefs": briefs })))
+}
+
+#[derive(Deserialize)]
+struct CreateRing3BriefReq {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    body_template: String,
+    #[serde(default)]
+    canary_slot: String,
+    #[serde(default)]
+    canary_variants: Vec<String>,
+    #[serde(default)]
+    hold_to_view: bool,
+    #[serde(default = "default_brief_hours")]
+    expires_hours: i64,
+    #[serde(default)]
+    zk_envelope: Option<String>,
+}
+
+fn default_brief_hours() -> i64 {
+    48
+}
+
+async fn create_ring3_brief(
+    State(state): State<AppState>,
+    MinRing(s): MinRing<4>,
+    Json(req): Json<CreateRing3BriefReq>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    validate_len("title", &req.title, 160)?;
+    validate_len("body_template", &req.body_template, 4000)?;
+    if let Some(ref env) = req.zk_envelope {
+        validate_len("zk_envelope", env, 8192)?;
+    }
+    if req.body_template.trim().is_empty() && req.zk_envelope.is_none() {
+        return Err(AppError::BadRequest("Brief body cannot be empty".into()));
+    }
+    let out = state
+        .db
+        .create_ring3_brief(
+            req.id.as_deref(),
+            &req.title,
+            &req.body_template,
+            &req.canary_slot,
+            &req.canary_variants,
+            req.hold_to_view,
+            req.expires_hours,
+            req.zk_envelope.as_deref(),
+            &s.person_id,
+        )
+        .map_err(AppError::BadRequest)?;
+    Ok(Json(out))
 }
 
 // ---------- Printable Sheets (Zero [0] Panics, Honest Metrics) ----------
@@ -3632,5 +3883,236 @@ mod tests {
         assert!(ics.contains("TRIGGER:-PT2H"));
         assert!(ics.contains("LOCATION:Elmont"));
         assert!(!ics.contains("700 Hempstead Tpke"));
+    }
+
+    #[tokio::test]
+    async fn milestone1_closes_all_zk_leaks_and_rotates_org_key() {
+        let dir = std::env::temp_dir().join(format!("gr_m1_test_{}", uuid::Uuid::new_v4()));
+        let db_path = dir.join("pod.db");
+        let signing_path = dir.join("session_signing.key");
+        let packs = load_packs_from_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs"));
+        let db = db::PodDb::open_file_zk(&db_path, &signing_path, packs).unwrap();
+        let app = build_router(db.clone());
+
+        let steward1_id = "steward-m1-a";
+        let steward2_id = "steward-m1-b";
+        db.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                 VALUES (?1, 'Steward-A', '', 4, 'boot', 'with_us', 'D1', 0, 0)",
+                rusqlite::params![steward1_id],
+            ).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO people (id, handle_or_name, contact_enc, trust_ring, vouched_by, stance, district, hours_logged, rest_mode)
+                 VALUES (?1, 'Steward-B', '', 4, 'boot', 'with_us', 'D1', 0, 0)",
+                rusqlite::params![steward2_id],
+            ).map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+        let c1 = format!("pod_session={}", db.create_session_for_person(steward1_id).unwrap());
+        let c2 = format!("pod_session={}", db.create_session_for_person(steward2_id).unwrap());
+
+        let org_kp = crypto_vault::zk_generate_keypair();
+        let dev1 = crypto_vault::zk_generate_keypair();
+        let wrap1 = crypto_vault::zk_wrap_org_secret_for_device(
+            &dev1.public_key_b64u,
+            steward1_id,
+            &org_kp.secret_key_bytes,
+        )
+        .unwrap();
+        let setup_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zk/setup")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &c1)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "org_pk": org_kp.public_key_b64u,
+                            "device_pk": dev1.public_key_b64u,
+                            "wrapped_org_sk": wrap1
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(setup_res.status(), StatusCode::OK);
+
+        // 1) Plaintext writes to ring3_briefs, staging_areas, org_pods, activity_notes, and events.exact_address must fail closed
+        for (uri, body) in [
+            ("/api/ring3/briefs", r#"{"title":"Secret","body_template":"Meet at 10pm"}"#),
+            ("/api/staging-areas", r#"{"name":"HQ","address":"123 Secret St","lat":40.7,"lng":-73.6,"hours":"9-5","supplies":"flyers"}"#),
+            ("/api/pods", r#"{"name":"Pod1","focus_area":"Water","lead":"Maria","hosting_mode":"managed","status":"active"}"#),
+            ("/api/activity-notes", r#"{"category":"safety","message":"Police at corner"}"#),
+            ("/api/events", r#"{"title":"Canvass","description":"Doors","event_date":"2026-12-20","neighborhood":"Elmont","exact_address":"99 Main St","shifts":[{"label":"AM","start_time":"10:00","end_time":"12:00","capacity":10}]}"#),
+        ] {
+            let bad = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .header(header::COOKIE, &c1)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(bad.status(), StatusCode::BAD_REQUEST, "expected 400 for plaintext {uri}");
+        }
+
+        // 2) Client-sealed writes succeed and store zero plaintext in SQLite
+        let brief_id = "brief-zk-1";
+        let brief_env = crypto_vault::zk_seal_envelope(
+            &org_kp.public_key_b64u,
+            &format!("ring3_briefs.zk|{brief_id}"),
+            r#"{"title":"Hearing Tactics","body":"Meet at rear door"}"#,
+        )
+        .unwrap();
+        let br_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ring3/briefs")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &c1)
+                    .body(Body::from(
+                        serde_json::json!({ "id": brief_id, "zk_envelope": brief_env }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(br_res.status(), StatusCode::OK);
+
+        let briefs_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ring3/briefs")
+                    .header(header::COOKIE, &c1)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(briefs_get.status(), StatusCode::OK);
+        let briefs_body = String::from_utf8(
+            axum::body::to_bytes(briefs_get.into_body(), usize::MAX).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(briefs_body.contains("v3."));
+        assert!(!briefs_body.contains("rear door"));
+
+        // 3) Pulse check-in in ZK mode scrubs person_handle to opaque person_id
+        let pulse_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/pulse")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &c1)
+                    .body(Body::from(r#"{"workload":2,"readiness":4,"rest_switch":false,"need_backup":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pulse_res.status(), StatusCode::OK);
+        let pulses = db.list_pulses().unwrap();
+        assert_eq!(pulses[0].person_handle, steward1_id);
+
+        // 4) 2-Steward key rotation: 1 Steward cannot commit; 2 Stewards can
+        let new_org = crypto_vault::zk_generate_keypair();
+        let new_wrap1 = crypto_vault::zk_wrap_org_secret_for_device(
+            &dev1.public_key_b64u,
+            steward1_id,
+            &new_org.secret_key_bytes,
+        )
+        .unwrap();
+        let req1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zk/rotate-request")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &c1)
+                    .body(Body::from(
+                        serde_json::json!({ "new_org_pk": new_org.public_key_b64u }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(req1.status(), StatusCode::OK);
+
+        let early_commit = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zk/rotate-commit")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &c1)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "new_org_pk": new_org.public_key_b64u,
+                            "wraps": [{ "person_id": steward1_id, "wrapped_org_sk": new_wrap1 }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(early_commit.status(), StatusCode::BAD_REQUEST);
+
+        let req2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zk/rotate-request")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &c2)
+                    .body(Body::from(
+                        serde_json::json!({ "new_org_pk": new_org.public_key_b64u }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(req2.status(), StatusCode::OK);
+
+        let ok_commit = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/zk/rotate-commit")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &c1)
+                    .body(Body::from(
+                        serde_json::json!({
+                            "new_org_pk": new_org.public_key_b64u,
+                            "wraps": [{ "person_id": steward1_id, "wrapped_org_sk": new_wrap1 }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_commit.status(), StatusCode::OK);
+        assert_eq!(db.zk_org_pk().unwrap().as_deref(), Some(new_org.public_key_b64u.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

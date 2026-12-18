@@ -1,0 +1,27 @@
+---
+/**
+ * Every blog post is built from this one file, wherever it lives:
+ * most at /blog/<file-name>/, and the guide at /grassroots-organizing/.
+ * Only the addresses listed below are built. Any other address is a normal 404.
+ */
+import { render } from 'astro:content';
+import Post from '../layouts/Post.astro';
+import { GUIDE_ID, getPosts } from '../lib/blog.ts';
+import { nextPost } from '../lib/posts.ts';
+
+export async function getStaticPaths() {
+  const posts = await getPosts();
+  const guide = posts.find((candidate) => candidate.id === GUIDE_ID);
+  return posts.map((post) => ({
+    params: { post: post.path.replace(/^\/|\/$/g, '') },
+    props: { post, next: nextPost(posts, post.id), guide: guide && guide.id !== post.id ? guide : undefined },
+  }));
+}
+
+const { post, next, guide } = Astro.props;
+const { Content } = await render(post.entry);
+---
+
+<Post post={post} next={next} guide={guide}>
+  <Content />
+</Post>

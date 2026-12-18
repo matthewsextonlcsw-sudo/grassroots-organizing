@@ -1,0 +1,25 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base
+  title="Page not found"
+  description="That page isn't here. Head back to the home page or try one of the free tools."
+  path="/404/"
+  noindex
+>
+  <section class="section">
+    <div class="wrap--narrow stack-l">
+      <div class="stack">
+        <span class="sticker">Wrong door</span>
+        <h1>Nobody's home at this address.</h1>
+        <p class="lede">The page may have moved, or the link had a typo. Here's where most people are headed.</p>
+      </div>
+      <div class="btn-row">
+        <a class="btn" href="/">Go to the home page</a>
+        <a class="btn btn--paper" href="/tools/">Free tools</a>
+        <a class="btn btn--paper" href="/features/">Features</a>
+      </div>
+    </div>
+  </section>
+</Base>

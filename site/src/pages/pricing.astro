@@ -1,0 +1,183 @@
+---
+import CopyEmail from '../components/CopyEmail.astro';
+import DraftNote from '../components/DraftNote.astro';
+import MailButton from '../components/MailButton.astro';
+import PageHead from '../components/PageHead.astro';
+import Base from '../layouts/Base.astro';
+
+const crumbs = [{ name: 'Pricing', path: '/pricing/' }];
+---
+
+<Base
+  title="Pricing: free, or $19/mo hosted"
+  description="Grassroots Organizing is free to run on your own machine. A Managed Pod, hosted for your group, is $19 a month. Founding pilots are opening now."
+  path="/pricing/"
+  crumbs={crumbs}
+>
+  <PageHead
+    kicker="Pricing"
+    title="Free to run yourself. $19 a month if we host it."
+    lede="No ads and no data selling, whichever way you run it. Pick the setup that fits your group."
+    crumbs={crumbs}
+  />
+
+  <section class="section">
+    <div class="wrap stack-l">
+      <div class="plans">
+        <article class="card plan">
+          <span class="sticker sticker--paper">Run it yourself</span>
+          <h2>Self-hosted</h2>
+          <p class="price">Free</p>
+          <p>The whole app, on a computer you control. Your group's records never leave it.</p>
+          <ul class="checks">
+            <li>Every feature on the features page</li>
+            <li>Your data stays on your machine</li>
+            <li>No account with us needed</li>
+          </ul>
+          <p class="note">
+            There isn't a public download yet. Email us and we'll send you the build. Setup takes some comfort with
+            computers today.
+          </p>
+          <MailButton draft="selfHosted" label="Get the free self-hosted build" variant="paper" />
+        </article>
+
+        <article class="card card--mustard plan plan--main">
+          <span class="sticker sticker--teal">We host it</span>
+          <h2>Managed Pod</h2>
+          <p class="price">$19 <span>a month</span></p>
+          <p>We run a pod just for your group, so nobody on your team has to keep a server going.</p>
+          <ul class="checks">
+            <li>One pod for one group</li>
+            <li>The same app as the free version</li>
+            <li>No ads and no data selling, ever</li>
+          </ul>
+          <p class="note">
+            Founding pilots are opening now. Request a spot and we'll confirm exactly what's included before you pay
+            anything.
+          </p>
+          <MailButton draft="managedPod" label="Request a Managed Pod spot" />
+        </article>
+
+        <article class="card card--teal plan">
+          <span class="sticker">First groups</span>
+          <h2>Founding pilot</h2>
+          <p class="price">Let's talk</p>
+          <p>Be one of the first groups to use it on a real issue. We set it up with you and learn what's missing.</p>
+          <ul class="checks">
+            <li>A walkthrough on your own issue</li>
+            <li>Help getting set up</li>
+            <li>A direct line for what you need next</li>
+          </ul>
+          <a class="btn btn--paper" href="/pilot/">Book a pilot demo</a>
+        </article>
+      </div>
+
+      <CopyEmail />
+
+      <DraftNote>
+        Matthew: I wrote these three cards to promise as little as possible, but four lines are still my guesses and
+        need your word: (1) what a Managed Pod includes for $19 and whether there are any limits or extra fees, (2)
+        that the hosted pod is the same app as the free one, (3) how a founding pilot works (cost, length, what you do
+        for the group), and (4) whether "help getting set up" is right. I'll rewrite the cards from your answers.
+      </DraftNote>
+    </div>
+  </section>
+
+  <section class="section band band--teal">
+    <div class="wrap stack-l">
+      <h2>Either way, you get</h2>
+      <div class="grid cols-3">
+        <div class="card">
+          <h3>No ads. No trackers.</h3>
+          <p>Not in the app and not on this site. We don't sell or share your group's data.</p>
+        </div>
+        <div class="card">
+          <h3>Open to any lawful group</h3>
+          <p>Nonprofits, coalitions, clubs and neighbors with no paperwork at all. We don't take sides.</p>
+        </div>
+        <div class="card">
+          <h3>Free tools for everyone</h3>
+          <p>
+            The <a href="/tools/speech-timer/">public comment timer</a> and
+            <a href="/tools/action-sheet/">Action Sheet</a> are free, with no sign-up.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap stack-l">
+      <h2>Pricing questions</h2>
+      <div class="faq">
+        <details>
+          <summary>Is the free version really the whole thing?</summary>
+          <div><p>Yes. It's the same app. The Managed Pod price pays for us to host and look after it for you.</p></div>
+        </details>
+        <details>
+          <summary>Can I sign up and pay online today?</summary>
+          <div>
+            <p>
+              Not yet. Managed hosting is still being built, so for now you request a spot by email and we talk first.
+              Nobody gets charged by surprise.
+            </p>
+          </div>
+        </details>
+        <details>
+          <summary>What if our group has no budget at all?</summary>
+          <div><p>Use the free self-hosted version and the free tools. That's what they're for.</p></div>
+        </details>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .plans {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-4);
+    align-items: stretch;
+  }
+
+  .plan {
+    display: grid;
+    gap: var(--space-3);
+    align-content: start;
+    justify-items: start;
+  }
+
+  .plan--main {
+    transform: translateY(-0.6rem) rotate(-0.4deg);
+    box-shadow: var(--cut-strong);
+  }
+
+  .plan h2 {
+    font-size: var(--step-2);
+  }
+
+  .price {
+    font: 600 var(--step-4) / 1 var(--font-display);
+  }
+
+  .price span {
+    font-size: var(--step-0);
+    font-weight: 500;
+    color: var(--ink-soft);
+  }
+
+  .plan .note {
+    background: var(--card);
+    font-size: var(--step--1);
+  }
+
+  @media (max-width: 900px) {
+    .plans {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .plan--main {
+      transform: none;
+    }
+  }
+</style>

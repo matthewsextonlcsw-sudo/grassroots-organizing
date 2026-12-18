@@ -1,0 +1,29 @@
+# Grassroots Organizing
+
+> Grassroots Organizing is a privacy-first, local-first toolkit for community groups. It gives neighbors walk maps, a three-minute testimony timer, follow-up loops, and an anonymous mode. It runs on your own machine, with no ads and no data selling. It is nonpartisan and open to any lawful group.
+
+Published by Mental Wealth Solutions. Contact: matthew@mentalwealthsolutions.org
+
+## What it is
+
+- [Home](https://grassrootsorganizing.org/): what the toolkit is, who it is for, and how a local campaign moves from one porch to a public vote.
+- [Features](https://grassrootsorganizing.org/features/): arrow walk maps, a speak-up teleprompter, follow-up loops with a 90-day watch, Anonymous Mode, a 501(c)(3) guardrail, pods and rosters, print-ready sheets, and an optional offline helper that is off by default.
+- [Pricing](https://grassrootsorganizing.org/pricing/): self-hosted is free and available by request. A Managed Pod is $19 a month; founding pilots are opening and there is no online checkout yet.
+- [Privacy-first](https://grassrootsorganizing.org/privacy-first/): where data lives, which outside services the app contacts, what is covered by automated tests, and an honest list of what is not built yet.
+
+## Guides and comparisons
+
+- [Blog](https://grassrootsorganizing.org/blog/): plain how-to guides for local organizers on public comment, zoning hearings, nonprofit rules and member privacy. Every claim links to its source.
+- [Organizing tools compared](https://grassrootsorganizing.org/compare/): Action Network, NationBuilder, Mobilize, Facebook Groups and Signal next to Grassroots Organizing. Every fact about another tool comes from that tool's own site and is dated. Each tool's page says when that tool is the better pick.
+- [Full text](https://grassrootsorganizing.org/llms-full.txt): every published post, the public comment rules table for the ten largest U.S. cities, and the comparison table, in one plain-text file.
+
+## Free tools (no sign-up, run in the browser)
+
+- [Public comment timer](https://grassrootsorganizing.org/tools/speech-timer/): checks whether a comment fits a 1, 2, 3 or 5 minute limit and times a practice run. About 390 words fit in three minutes at 130 words a minute.
+- [Action Sheet](https://grassrootsorganizing.org/tools/action-sheet/): a one-page campaign plan: the change wanted, who decides, the one shared ask, and who follows up.
+
+## About
+
+- [About](https://grassrootsorganizing.org/about/): who publishes the site and where it stands (nonpartisan, no ads, no data selling).
+- [Book a pilot demo](https://grassrootsorganizing.org/pilot/): how to ask for a founding pilot.
+- [Site privacy](https://grassrootsorganizing.org/privacy/): no cookies, no ad pixels, no social trackers.

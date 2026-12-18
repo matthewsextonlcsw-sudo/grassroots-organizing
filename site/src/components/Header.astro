@@ -1,0 +1,193 @@
+---
+import { getPosts } from '../lib/blog.ts';
+import { BLOG_HREF, NAV } from '../lib/site.ts';
+import Logo from './Logo.astro';
+
+interface Props {
+  path: string;
+}
+
+const { path } = Astro.props;
+// a launch build with no approved posts has an empty blog, so it gets no link in the menu
+const hasPosts = (await getPosts()).length > 0;
+const nav = hasPosts ? NAV : NAV.filter((item) => item.href !== BLOG_HREF);
+// the guide lives outside /blog/ but belongs to it
+const section = path === '/grassroots-organizing/' ? BLOG_HREF : path;
+const isCurrent = (href: string): 'page' | undefined => (section.startsWith(href) ? 'page' : undefined);
+---
+
+<header class="site-head">
+  <div class="wrap head-row">
+    <a class="logo" href="/">
+      <Logo />
+      <span>Grassroots Organizing</span>
+    </a>
+
+    <nav class="nav-wide" aria-label="Main">
+      <ul>
+        {
+          nav.map((item) => (
+            <li>
+              <a href={item.href} aria-current={isCurrent(item.href)}>
+                {item.label}
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </nav>
+
+    <a class="btn btn--small head-cta" href="/pilot/">Book a pilot demo</a>
+
+    <details class="nav-small">
+      <summary>Menu</summary>
+      <nav aria-label="Main">
+        <ul>
+          {
+            nav.map((item) => (
+              <li>
+                <a href={item.href} aria-current={isCurrent(item.href)}>
+                  {item.label}
+                </a>
+              </li>
+            ))
+          }
+          <li><a href="/pilot/" aria-current={isCurrent('/pilot/')}>Book a pilot demo</a></li>
+        </ul>
+      </nav>
+    </details>
+  </div>
+</header>
+
+<style>
+  .site-head {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: var(--paper);
+    border-bottom: var(--border);
+  }
+
+  .head-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    min-height: 4rem;
+    padding-block: 0.5rem;
+  }
+
+  .logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    font: 600 1.18rem / 1 var(--font-display);
+    color: var(--ink);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .logo:hover {
+    background: none;
+    color: var(--brick-deep);
+  }
+
+  .nav-wide {
+    margin-left: auto;
+  }
+
+  .nav-wide ul,
+  .nav-small ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .nav-wide ul {
+    display: flex;
+    gap: clamp(0.6rem, 0.2rem + 1.2vw, 1.5rem);
+  }
+
+  .nav-wide li,
+  .nav-small li {
+    margin: 0;
+  }
+
+  .nav-wide a {
+    font: 500 1rem / 1 var(--font-display);
+    color: var(--ink);
+    text-decoration: none;
+    padding: 0.45rem 0.2rem;
+    border-bottom: 3px solid transparent;
+  }
+
+  .nav-wide a:hover {
+    background: none;
+    border-bottom-color: var(--mustard);
+  }
+
+  .nav-wide a[aria-current='page'] {
+    border-bottom-color: var(--brick);
+  }
+
+  .nav-small {
+    display: none;
+    margin-left: auto;
+    position: relative;
+  }
+
+  .nav-small summary {
+    list-style: none;
+    cursor: pointer;
+    font: 600 1rem / 1 var(--font-display);
+    border: var(--border);
+    border-radius: 11px;
+    padding: 0.6rem 0.95rem;
+    background: var(--card);
+    box-shadow: 3px 3px 0 rgb(27 26 24 / 0.2);
+  }
+
+  .nav-small summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .nav-small[open] summary {
+    background: var(--mustard);
+  }
+
+  .nav-small nav {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 0.6rem);
+    min-width: 15rem;
+    background: var(--card);
+    border: var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--cut-strong);
+    padding: 0.5rem;
+  }
+
+  .nav-small a {
+    display: block;
+    font: 500 1.08rem / 1.2 var(--font-display);
+    color: var(--ink);
+    text-decoration: none;
+    padding: 0.75rem 0.85rem;
+    border-radius: 10px;
+  }
+
+  .nav-small a:hover,
+  .nav-small a[aria-current='page'] {
+    background: var(--mustard-soft);
+  }
+
+  @media (max-width: 960px) {
+    .nav-wide,
+    .head-cta {
+      display: none;
+    }
+
+    .nav-small {
+      display: block;
+    }
+  }
+</style>

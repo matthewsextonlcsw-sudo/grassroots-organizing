@@ -1,0 +1,461 @@
+---
+/**
+ * "Roots under the street": the paper-craft hero drawing.
+ *
+ * Plain SVG, drawn at build time. No libraries and no images. It is rendered in its
+ * finished sunrise state so it reads correctly with scripts off; hero.ts plays the story.
+ * Colors that change between night and day are classes (f-*), never inline styles,
+ * so the page can ship a strict Content Security Policy.
+ */
+import { HERO_BOOT } from '../../lib/hero-boot.mjs';
+import { grassBlades, makeRng } from '../../lib/prng.ts';
+import '../../styles/hero.css';
+
+const rnd = makeRng(11);
+
+const stars = Array.from({ length: 22 }, (_, index) => ({
+  x: Math.round(40 + rnd() * 1120),
+  y: Math.round(22 + rnd() * 330),
+  scale: (0.55 + rnd() * 0.9).toFixed(2),
+  delay: index % 8,
+}));
+
+const rays = Array.from({ length: 14 }, (_, index) => ((index * 360) / 14).toFixed(2));
+
+// drawn well past both edges so wide screens show more street, not empty bars
+const blades = grassBlades({ from: -900, to: 2100, base: 646, floor: 662, seed: 11 });
+
+const pebbles = Array.from({ length: 14 }, () => ({
+  cx: Math.round(rnd() * 1200),
+  cy: Math.round(680 + rnd() * 70),
+  rx: (4 + rnd() * 6).toFixed(1),
+  ry: (2.5 + rnd() * 3).toFixed(1),
+}));
+
+const confettiColors = ['#b83a24', '#e9a820', '#2d7d78', '#e8765a', '#fffdf8', '#4d8fc7'];
+const confetti = Array.from({ length: 20 }, (_, index) => ({
+  x: Math.round(770 + rnd() * 400),
+  y: Math.round(300 + rnd() * 90),
+  round: index % 3 === 0,
+  color: confettiColors[index % confettiColors.length],
+  delay: index % 8,
+}));
+
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface House {
+  n: 1 | 2 | 3 | 4;
+  x: number;
+  shadow: string;
+  body: Box;
+  roof: string;
+  windows: [Box, Box];
+  door: Box;
+  doorRadius: number;
+  light: { cx: number; cy: number; glow: number; bulb: number };
+  chimney?: Box;
+}
+
+const houses: House[] = [
+  {
+    n: 1,
+    x: 190,
+    shadow: 'M-78,-96 L0,-152 L78,-96 L64,-96 L64,0 L-64,0 L-64,-96Z',
+    chimney: { x: 28, y: -146, w: 18, h: 36 },
+    body: { x: -64, y: -96, w: 128, h: 96 },
+    roof: '-78,-96 0,-152 78,-96',
+    windows: [
+      { x: -52, y: -78, w: 28, h: 28 },
+      { x: 32, y: -78, w: 26, h: 28 },
+    ],
+    door: { x: -14, y: -54, w: 28, h: 54 },
+    doorRadius: 5,
+    light: { cx: 22, cy: -62, glow: 52, bulb: 4.5 },
+  },
+  {
+    n: 2,
+    x: 390,
+    shadow: 'M-62,-80 L0,-126 L62,-80 L50,-80 L50,0 L-50,0 L-50,-80Z',
+    body: { x: -50, y: -80, w: 100, h: 80 },
+    roof: '-62,-80 0,-126 62,-80',
+    windows: [
+      { x: -40, y: -64, w: 22, h: 22 },
+      { x: 22, y: -64, w: 20, h: 22 },
+    ],
+    door: { x: -11, y: -46, w: 22, h: 46 },
+    doorRadius: 4,
+    light: { cx: 16, cy: -52, glow: 42, bulb: 3.8 },
+  },
+  {
+    n: 3,
+    x: 545,
+    shadow: 'M-60,-74 L0,-118 L60,-74 L48,-74 L48,0 L-48,0 L-48,-74Z',
+    body: { x: -48, y: -74, w: 96, h: 74 },
+    roof: '-60,-74 0,-118 60,-74',
+    windows: [
+      { x: -38, y: -60, w: 20, h: 20 },
+      { x: 20, y: -60, w: 20, h: 20 },
+    ],
+    door: { x: -10, y: -44, w: 20, h: 44 },
+    doorRadius: 4,
+    light: { cx: 15, cy: -50, glow: 40, bulb: 3.6 },
+  },
+  {
+    n: 4,
+    x: 700,
+    shadow: 'M-64,-84 L0,-132 L64,-84 L52,-84 L52,0 L-52,0 L-52,-84Z',
+    body: { x: -52, y: -84, w: 104, h: 84 },
+    roof: '-64,-84 0,-132 64,-84',
+    windows: [
+      { x: -42, y: -68, w: 22, h: 22 },
+      { x: 22, y: -68, w: 22, h: 22 },
+    ],
+    door: { x: -11, y: -48, w: 22, h: 48 },
+    doorRadius: 4,
+    light: { cx: 16, cy: -54, glow: 42, bulb: 3.8 },
+  },
+];
+
+interface Person {
+  id: string;
+  x: number;
+  y: number;
+  body: string;
+  skin: string;
+  arm?: string;
+  flyer?: boolean;
+}
+
+const people: Person[] = [
+  { id: 'pA', x: 238, y: 604, body: '#e9a820', skin: '#c98d5e', arm: 'M9,-23 L20,-35', flyer: true },
+  { id: 'pE', x: 318, y: 607, body: '#7a5ea8', skin: '#d9a066' },
+  { id: 'pB', x: 452, y: 604, body: '#2d9a92', skin: '#f2c9a0', arm: 'M-9,-23 L-20,-36' },
+  { id: 'pC', x: 606, y: 606, body: '#e8765a', skin: '#8d5a3b' },
+  { id: 'pD', x: 764, y: 604, body: '#4d8fc7', skin: '#e8b48a', arm: 'M9,-23 L19,-33' },
+];
+
+const pins = [
+  { n: 1, x: 390, y: 462 },
+  { n: 2, x: 545, y: 470 },
+  { n: 3, x: 700, y: 456 },
+];
+const pinPath = 'M0,0 C-14,-18 -16,-26 -16,-32 A16,16 0 1 1 16,-32 C16,-26 14,-18 0,0Z';
+
+const arrows = [250, 400, 550, 700];
+const arrowPoints = '-22,-7 4,-7 4,-15 24,0 4,15 4,7 -22,7';
+
+const flyers = [
+  { n: 1, x: 240, y: 548, ink: '#b83a24' },
+  { n: 2, x: 396, y: 544, ink: '#2d7d78' },
+  { n: 3, x: 552, y: 548, ink: '#b83a24' },
+];
+
+const stripes = [440, 455, 470, 485, 500];
+const columns = [-86, -50, 35, 71];
+const cloudPath =
+  'M-60,10 a22,22 0 0 1 14,-36 a30,30 0 0 1 56,-8 a24,24 0 0 1 42,22 a16,16 0 0 1 -4,32 h-96 a14,14 0 0 1 -12,-10z';
+const hallShadow = 'M-124,0 V-24 H-100 V-140 H-118 L0,-196 L118,-140 H100 V-24 H124 V0Z';
+const hallDoor = 'M-17,-24 V-66 A17,17 0 0 1 17,-66 V-24Z';
+const bubblePath =
+  'M-38,-32 a12,12 0 0 1 12,-12 h52 a12,12 0 0 1 12,12 v10 a12,12 0 0 1 -12,12 h-18 l-8,10 l-8,-10 h-18 a12,12 0 0 1 -12,-12z';
+const personBody = 'M-10,0 V-22 A10,10 0 0 1 10,-22 V0Z';
+const starPath = 'M0,-7 L1.8,-1.8 L7,0 L1.8,1.8 L0,7 L-1.8,1.8 L-7,0 L-1.8,-1.8Z';
+---
+
+<svg
+  id="hero-stage"
+  class="stage b1 b2 b3 b4 b5"
+  viewBox="0 0 1200 760"
+  role="img"
+  aria-labelledby="hero-stage-title hero-stage-desc"
+>
+  <title id="hero-stage-title">How local change grows</title>
+  <desc id="hero-stage-desc">
+    A porch light comes on. Roots spread under the street and connect the neighbors' houses. Arrows and flyers move
+    down the block. People line up at a town hall microphone. The sun rises on a brighter neighborhood with a new
+    crosswalk, a working streetlight and a grown tree.
+  </desc>
+  <defs>
+    <linearGradient id="skyDusk" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f1d30"></stop>
+      <stop offset=".55" stop-color="#24466a"></stop>
+      <stop offset=".8" stop-color="#7a4b5a"></stop>
+      <stop offset="1" stop-color="#c9684a"></stop>
+    </linearGradient>
+    <linearGradient id="skyDawn" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8fd3e8"></stop>
+      <stop offset=".45" stop-color="#d8efd6"></stop>
+      <stop offset=".68" stop-color="#fde6a8"></stop>
+      <stop offset="1" stop-color="#f8b46b"></stop>
+    </linearGradient>
+    <radialGradient id="gWarm">
+      <stop offset="0" stop-color="#ffe9a3" stop-opacity=".95"></stop>
+      <stop offset=".45" stop-color="#ffc24d" stop-opacity=".42"></stop>
+      <stop offset="1" stop-color="#ffc24d" stop-opacity="0"></stop>
+    </radialGradient>
+    <radialGradient id="gSeed">
+      <stop offset="0" stop-color="#fff0b8" stop-opacity=".9"></stop>
+      <stop offset=".5" stop-color="#f0c85a" stop-opacity=".35"></stop>
+      <stop offset="1" stop-color="#f0c85a" stop-opacity="0"></stop>
+    </radialGradient>
+  </defs>
+
+  <!-- sky. The flat strips above y=0 let the headline card sit over open sky at any width. -->
+  <rect x="-3000" y="-1400" width="7200" height="1402" fill="#0f1d30"></rect>
+  <rect x="-3000" y="0" width="7200" height="620" fill="url(#skyDusk)"></rect>
+  <g class="dawn">
+    <rect x="-3000" y="-1400" width="7200" height="1402" fill="#8fd3e8"></rect>
+    <rect x="-3000" y="0" width="7200" height="620" fill="url(#skyDawn)"></rect>
+  </g>
+
+  <!-- sky objects -->
+  <g class="L L1">
+    <g class="sun">
+      <g class="rays">
+        {rays.map((angle) => <polygon points="630,392 650,392 640,340" fill="#ffb52e" class="ink2" transform={`rotate(${angle} 640 470)`} />)}
+      </g>
+      <circle cx="640" cy="470" r="64" fill="#ffcf4a" class="ink"></circle>
+    </g>
+    <g class="moon">
+      <circle cx="1040" cy="152" r="34" fill="#f6ecd4" class="ink"></circle>
+      <circle cx="1028" cy="142" r="6" fill="#e2d6bb"></circle>
+      <circle cx="1052" cy="162" r="9" fill="#e2d6bb"></circle>
+      <circle cx="1046" cy="134" r="4" fill="#e2d6bb"></circle>
+    </g>
+    <g class="stars">
+      {
+        stars.map((star) => (
+          <g transform={`translate(${star.x},${star.y}) scale(${star.scale})`}>
+            <path d={starPath} fill="#fbe9b4" class={`star d${star.delay}`} />
+          </g>
+        ))
+      }
+    </g>
+    <g transform="translate(800,172)">
+      <g class="cloud"><path d={cloudPath} class="ink f-cloud"></path></g>
+    </g>
+    <g transform="translate(905,292) scale(.72)">
+      <g class="cloud c2"><path d={cloudPath} class="ink f-cloud"></path></g>
+    </g>
+  </g>
+
+  <!-- hills -->
+  <g class="L L2">
+    <path d="M-3000,520 L-60,520 C160,420 360,470 600,486 S1010,410 1260,500 L4200,500 L4200,610 L-3000,610Z" class="ink f-hillFar"></path>
+    <path d="M-3000,556 L-60,556 C240,506 430,560 650,538 S1050,512 1260,560 L4200,560 L4200,610 L-3000,610Z" class="ink f-hillNear"></path>
+  </g>
+
+  <!-- lawn, street and buildings -->
+  <g class="L L3">
+    <rect x="-3000" y="570" width="7200" height="30" class="f-lawn"></rect>
+    <rect x="-3000" y="594" width="7200" height="50" class="f-street"></rect>
+    <line x1="-3000" y1="594" x2="4200" y2="594" class="ink"></line>
+    <line x1="-3000" y1="620" x2="4200" y2="620" class="s-dash"></line>
+
+    <g>
+      {stripes.map((x, index) => <rect class={`stripe pop s${index + 1}`} x={x} y="598" width="9" height="42" fill="#fffdf8" />)}
+    </g>
+
+    <!-- sprout at night, tree by morning -->
+    <g transform="translate(96,582)">
+      <g class="sprout pop">
+        <path d="M0,0 C-3,-14 3,-24 0,-36" class="stem-ink"></path>
+        <path d="M0,0 C-3,-14 3,-24 0,-36" class="stem"></path>
+        <path d="M0,-28 C-18,-42 -27,-30 -23,-21 C-12,-18 -4,-22 0,-28Z" fill="#6cc25a" class="ink2"></path>
+        <path d="M0,-34 C16,-51 29,-41 25,-30 C14,-25 6,-28 0,-34Z" fill="#6cc25a" class="ink2"></path>
+      </g>
+      <g class="tree pop">
+        <rect x="-6" y="-70" width="12" height="70" fill="#7a5230" class="ink"></rect>
+        <g fill="#4f9a48" class="ink canopy-ink">
+          <circle cx="0" cy="-108" r="44"></circle>
+          <circle cx="-32" cy="-84" r="26"></circle>
+          <circle cx="32" cy="-86" r="28"></circle>
+        </g>
+        <g fill="#4f9a48">
+          <circle cx="0" cy="-108" r="43"></circle>
+          <circle cx="-32" cy="-84" r="25"></circle>
+          <circle cx="32" cy="-86" r="27"></circle>
+        </g>
+        <circle cx="-14" cy="-118" r="9" fill="#6cc25a"></circle>
+        <circle cx="20" cy="-98" r="7" fill="#6cc25a"></circle>
+      </g>
+    </g>
+
+    {
+      houses.map((house) => (
+        <g transform={`translate(${house.x},582)`}>
+          <path d={house.shadow} transform="translate(8,6)" class="shade" />
+          {house.chimney && (
+            <rect x={house.chimney.x} y={house.chimney.y} width={house.chimney.w} height={house.chimney.h} class={`ink f-r${house.n}`} />
+          )}
+          <rect x={house.body.x} y={house.body.y} width={house.body.w} height={house.body.h} class={`ink f-w${house.n}`} />
+          <polygon points={house.roof} class={`ink f-r${house.n}`} />
+          {house.windows.map((win) => (
+            <>
+              <rect x={win.x} y={win.y} width={win.w} height={win.h} rx="3" class="ink2 f-win" />
+              <rect x={win.x} y={win.y} width={win.w} height={win.h} rx="3" class={`lit l${house.n} ink2`} fill="#ffd86b" />
+            </>
+          ))}
+          <rect x={house.door.x} y={house.door.y} width={house.door.w} height={house.door.h} rx={house.doorRadius} class="ink2 f-door" />
+          <circle class={`glow g${house.n}`} cx={house.light.cx} cy={house.light.cy} r={house.light.glow} fill="url(#gWarm)" />
+          <circle cx={house.light.cx} cy={house.light.cy} r={house.light.bulb} fill="#ffe9a3" class="ink2" />
+        </g>
+      ))
+    }
+
+    <!-- streetlight: dark at night, working by morning -->
+    <g transform="translate(625,582)">
+      <path d="M0,0 V-120 Q0,-136 16,-136 H26" class="pole"></path>
+      <path d="M18,-137 h22 l5,11 h-32z" fill="#3a3f48" class="ink2"></path>
+      <ellipse class="lit ink2" cx="29" cy="-122" rx="10" ry="5" fill="#ffe9a3"></ellipse>
+      <circle class="glow g6" cx="29" cy="-112" r="62" fill="url(#gWarm)"></circle>
+      <rect x="-7" y="-6" width="14" height="6" fill="#3a3f48" class="ink2"></rect>
+    </g>
+
+    <!-- town hall: unfolds like a pop-up book -->
+    <g transform="translate(965,582)">
+      <g class="hall pop">
+        <path d={hallShadow} transform="translate(10,6)" class="shade"></path>
+        <rect x="-100" y="-124" width="200" height="100" class="ink f-thw"></rect>
+        <path d={hallDoor} class="ink2 f-door"></path>
+        <path d={hallDoor} class="lit l5 ink2" fill="#ffd86b"></path>
+        {columns.map((x) => <rect x={x} y="-120" width="15" height="96" class="ink2 f-thc" />)}
+        <rect x="-110" y="-142" width="220" height="20" class="ink f-thr"></rect>
+        <text x="0" y="-127.5" text-anchor="middle" class="hall-sign f-tht">TOWN HALL</text>
+        <polygon points="-118,-142 0,-198 118,-142" class="ink f-thw"></polygon>
+        <circle cx="0" cy="-161" r="10" class="ink2 f-win"></circle>
+        <circle class="lit l5 ink2" cx="0" cy="-161" r="10" fill="#ffd86b"></circle>
+        <line x1="0" y1="-198" x2="0" y2="-238" class="ink2"></line>
+        <path d="M0,-238 L30,-229 L0,-219Z" fill="#b83a24" class="ink2"></path>
+        <rect x="-112" y="-24" width="224" height="12" class="ink2 f-ths"></rect>
+        <rect x="-124" y="-12" width="248" height="12" class="ink2 f-ths"></rect>
+        <circle class="glow g5" cx="0" cy="-50" r="62" fill="url(#gWarm)"></circle>
+        <g transform="translate(90,-182)">
+          <g class="check ctr">
+            <circle r="20" fill="#2f8f4e" class="ink"></circle>
+            <path d="M-9,0 L-3,7 L10,-7" class="tick"></path>
+          </g>
+        </g>
+      </g>
+    </g>
+
+    {
+      pins.map((pin) => (
+        <g transform={`translate(${pin.x},${pin.y})`}>
+          <g class={`pin pop k${pin.n}`}>
+            <path d={pinPath} fill="#b83a24" class="ink2" />
+            <text x="0" y="-26" text-anchor="middle" class="pin-num">
+              {pin.n}
+            </text>
+          </g>
+        </g>
+      ))
+    }
+  </g>
+
+  <!-- street action -->
+  <g class="L L4">
+    {
+      arrows.map((x, index) => (
+        <g transform={`translate(${x},626)`}>
+          <g class={`arrow a${index + 1}`}>
+            <g class="mv">
+              <polygon points={arrowPoints} fill="#e9a820" class="ink2" />
+            </g>
+          </g>
+        </g>
+      ))
+    }
+
+    {
+      flyers.map((flyer) => (
+        <g transform={`translate(${flyer.x},${flyer.y})`}>
+          <g class={`flyer ctr fl${flyer.n}`}>
+            <rect x="-9" y="-12" width="18" height="24" rx="2" fill="#fffdf8" class="ink2" />
+            <path d="M-5,-5 H5 M-5,0 H5 M-5,5 H2" stroke={flyer.ink} class="flyer-lines" />
+          </g>
+        </g>
+      ))
+    }
+
+    {
+      people.map((person) => (
+        <g transform={`translate(${person.x},${person.y})`}>
+          <g class={`person pop ${person.id}`}>
+            <g class="bob">
+              <path d={personBody} fill={person.body} class="ink2" />
+              {person.arm && <path d={person.arm} class="ink2 arm" />}
+              {person.flyer && <rect x="16" y="-48" width="12" height="15" rx="1.5" fill="#fffdf8" class="ink-thin" />}
+              <circle cx="0" cy="-41" r="9.5" fill={person.skin} class="ink2" />
+            </g>
+          </g>
+        </g>
+      ))
+    }
+
+    <g transform="translate(846,608)">
+      <g class="mic pop">
+        <ellipse cx="0" cy="0" rx="14" ry="4.5" fill="#1b1a18"></ellipse>
+        <line x1="0" y1="0" x2="0" y2="-52" class="mic-stand"></line>
+        <rect x="-7.5" y="-72" width="15" height="24" rx="7.5" fill="#d8d2c6" class="ink2" transform="rotate(-16 0 -52)"></rect>
+      </g>
+    </g>
+    <g transform="translate(852,548)">
+      <path class="wave ctr w1" d="M14,-9 A12,12 0 0 1 14,9"></path>
+      <path class="wave ctr w2" d="M24,-15 A19,19 0 0 1 24,15"></path>
+      <path class="wave ctr w3" d="M34,-21 A26,26 0 0 1 34,21"></path>
+    </g>
+    <g transform="translate(846,522)">
+      <g class="bubble pop">
+        <path d={bubblePath} fill="#fffdf8" class="ink2"></path>
+        <text id="hero-timer" x="0" y="-20" text-anchor="middle" class="timer-text">✓</text>
+      </g>
+    </g>
+    <g>
+      {
+        confetti.map((piece) => (
+          <g transform={`translate(${piece.x},${piece.y})`}>
+            {piece.round ? (
+              <circle r="5" fill={piece.color} class={`conf ctr ink-thin d${piece.delay}`} />
+            ) : (
+              <rect x="-4" y="-6" width="8" height="12" rx="1.5" fill={piece.color} class={`conf ctr ink-thin d${piece.delay}`} />
+            )}
+          </g>
+        ))
+      }
+    </g>
+  </g>
+
+  <!-- foreground: the grass lip, then the soil cut open to show the roots -->
+  <rect x="-3000" y="644" width="7200" height="20" class="f-lip"></rect>
+  <path d={blades} class="ink2 f-lip"></path>
+  <rect x="-3000" y="660" width="7200" height="110" fill="#4a3122"></rect>
+  <line x1="-3000" y1="660" x2="4200" y2="660" class="ink"></line>
+  <g fill="#39251a">
+    {pebbles.map((pebble) => <ellipse cx={pebble.cx} cy={pebble.cy} rx={pebble.rx} ry={pebble.ry} />)}
+  </g>
+  <g class="roots">
+    <path class="root r0" pathLength="1" d="M190,712 C150,700 112,690 96,664"></path>
+    <path class="root r1" pathLength="1" d="M190,712 C250,744 330,686 390,702"></path>
+    <path class="root r1" pathLength="1" d="M390,702 C386,688 394,676 390,664"></path>
+    <path class="root r2" pathLength="1" d="M390,702 C440,718 498,740 545,724"></path>
+    <path class="root r2" pathLength="1" d="M545,724 C549,706 541,684 545,664"></path>
+    <path class="root r3" pathLength="1" d="M545,724 C600,708 650,696 700,706"></path>
+    <path class="root r3" pathLength="1" d="M700,706 C696,692 704,678 700,664"></path>
+    <path class="root r4" pathLength="1" d="M700,706 C790,718 880,744 965,718"></path>
+    <path class="root r4" pathLength="1" d="M965,718 C961,700 969,682 965,664"></path>
+  </g>
+  <circle class="node n1 ink2" cx="390" cy="702" r="8" fill="#ffd86b"></circle>
+  <circle class="node n2 ink2" cx="545" cy="724" r="8" fill="#ffd86b"></circle>
+  <circle class="node n3 ink2" cx="700" cy="706" r="8" fill="#ffd86b"></circle>
+  <circle class="node n4 ink2" cx="965" cy="718" r="8" fill="#ffd86b"></circle>
+  <circle class="seedglow" cx="190" cy="712" r="44" fill="url(#gSeed)"></circle>
+  <ellipse cx="190" cy="712" rx="15" ry="10.5" transform="rotate(-18 190 712)" fill="#c98d5e" class="ink2"></ellipse>
+  <path d="M183,709 q7,-5 13,2" class="ink-thin seed-crack"></path>
+</svg>
+<script is:inline set:html={HERO_BOOT}></script>

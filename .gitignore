@@ -14,3 +14,7 @@
 .DS_Store
 data/
 packs/local/
+apps/ios/Vendor/*.a
+review/phase-2-review-board.html
+review/site-plan-review-board.html
+review/oss-launch-readiness-board.html

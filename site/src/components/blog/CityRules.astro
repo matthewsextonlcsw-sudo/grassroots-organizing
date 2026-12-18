@@ -1,0 +1,198 @@
+---
+/**
+ * The checked table of public comment rules. A real table on wide screens;
+ * on a phone each city becomes its own card so nothing has to scroll sideways.
+ * The roles are spelled out because restacking a table with CSS makes some
+ * screen readers forget it is one.
+ */
+import { CENSUS_SOURCE, CITY_RULES, CITY_RULES_CHECKED } from '../../data/city-comment-rules.ts';
+import { longDate } from '../../lib/posts.ts';
+
+const checked = longDate(new Date(`${CITY_RULES_CHECKED}T00:00:00Z`));
+---
+
+<div class="rules" data-dataset="city-comment-rules">
+  <p class="table-title">
+    Public comment rules at the city councils of the ten largest U.S. cities. Checked on <time datetime={CITY_RULES_CHECKED}>{checked}</time>.
+  </p>
+  <table role="table">
+    <caption class="visually-hidden">Public comment rules at the city councils of the ten largest U.S. cities</caption>
+    <thead role="rowgroup">
+      <tr role="row">
+        <th scope="col" role="columnheader">City and meeting</th>
+        <th scope="col" role="columnheader">How long you get</th>
+        <th scope="col" role="columnheader">How to sign up</th>
+        <th scope="col" role="columnheader">Where it says so</th>
+      </tr>
+    </thead>
+    <tbody role="rowgroup">
+      {
+        CITY_RULES.map((row) => (
+          <tr role="row">
+            <th scope="row" role="rowheader">
+              <span class="city">
+                {row.city}, {row.state}
+              </span>
+              <span class="body">{row.body}</span>
+            </th>
+            <td role="cell" data-label="How long you get">
+              {row.speak}
+              {row.note && <span class="rule-note">{row.note}</span>}
+            </td>
+            <td role="cell" data-label="How to sign up">{row.signUp}</td>
+            <td role="cell" data-label="Where it says so">
+              <ul>
+                {row.sources.map((source) => (
+                  <li>
+                    <a href={source.url}>{source.label}</a>
+                  </li>
+                ))}
+              </ul>
+            </td>
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+  <p class="small muted">
+    These are the ten most populous cities in the 2020 Census. <a href={CENSUS_SOURCE.url}>{CENSUS_SOURCE.label}</a>.
+  </p>
+</div>
+
+<style>
+  .rules {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    background: var(--card);
+    border: var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--cut);
+    overflow: hidden;
+    font-size: var(--step--1);
+    line-height: 1.5;
+  }
+
+  .table-title {
+    font: 600 var(--step-0) / 1.3 var(--font-display);
+  }
+
+  th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: 0.8rem 0.9rem;
+    border-bottom: 1.5px solid var(--line);
+  }
+
+  tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+
+  thead th {
+    background: var(--mustard-soft);
+    font: 600 var(--step--1) / 1.2 var(--font-display);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    border-bottom: var(--border);
+  }
+
+  tbody th {
+    width: 17%;
+    background: var(--paper-2);
+  }
+
+  td:last-child {
+    width: 21%;
+  }
+
+  .city {
+    display: block;
+    font: 600 var(--step-0) / 1.2 var(--font-display);
+  }
+
+  .body {
+    display: block;
+    font-weight: 400;
+    color: var(--ink-soft);
+    margin-top: 0.2rem;
+  }
+
+  .rule-note {
+    display: block;
+    margin-top: 0.5rem;
+    padding-left: 0.6rem;
+    border-left: 3px solid var(--teal);
+    color: var(--ink-soft);
+  }
+
+  td ul {
+    list-style: none;
+    padding: 0;
+  }
+
+  @media (max-width: 820px) {
+    table {
+      border: 0;
+      box-shadow: none;
+      background: none;
+      overflow: visible;
+    }
+
+    thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    tbody,
+    tr,
+    th,
+    td {
+      display: block;
+      width: auto;
+    }
+
+    td:last-child,
+    tbody th {
+      width: auto;
+    }
+
+    tr {
+      background: var(--card);
+      border: var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--cut);
+      overflow: hidden;
+    }
+
+    tr + tr {
+      margin-top: var(--space-3);
+    }
+
+    tbody tr:last-child > * {
+      border-bottom: 1.5px solid var(--line);
+    }
+
+    tbody tr > :last-child {
+      border-bottom: 0;
+    }
+
+    td::before {
+      content: attr(data-label);
+      display: block;
+      font: 600 0.78rem / 1.2 var(--font-display);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--brick-deep);
+      margin-bottom: 0.25rem;
+    }
+  }
+</style>

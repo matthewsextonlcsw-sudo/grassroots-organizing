@@ -1,0 +1,171 @@
+---
+import PageHead from '../../components/PageHead.astro';
+import Base from '../../layouts/Base.astro';
+import { SITE, absoluteUrl } from '../../lib/site.ts';
+import '../../styles/tools.css';
+
+const crumbs = [
+  { name: 'Free tools', path: '/tools/' },
+  { name: 'Action Sheet', path: '/tools/action-sheet/' },
+];
+
+const schema = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebApplication',
+    name: 'Grassroots Action Sheet',
+    url: absoluteUrl('/tools/action-sheet/'),
+    description:
+      'A free one-page planning sheet for a local campaign: the change you want, who decides, the ask, and who follows up. Fill it in and print it. Runs in your browser.',
+    applicationCategory: 'UtilitiesApplication',
+    operatingSystem: 'Any',
+    browserRequirements: 'Requires JavaScript',
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    publisher: { '@type': 'Organization', name: SITE.publisher, url: SITE.publisherUrl },
+  },
+];
+---
+
+<Base
+  title="Free Action Sheet for local campaigns"
+  description="A free one-page Action Sheet. Name the change, who decides, your one ask, and who follows up. Fill it in, print it, share it. Nothing leaves your browser."
+  path="/tools/action-sheet/"
+  schema={schema}
+  crumbs={crumbs}
+>
+  <PageHead
+    kicker="Free tool · no sign-up"
+    title="The one-page Action Sheet"
+    lede="Most local fights stall because nobody wrote down who's doing what. Fill this in, print it, and hand it around. Nothing you type leaves your browser."
+    crumbs={crumbs}
+  />
+
+  <section class="section--tight">
+    <div class="wrap tool">
+      <form class="card stack no-print" id="sheet-form" novalidate>
+        <h2>Fill it in</h2>
+
+        <div class="field">
+          <label for="f-group">Your group</label>
+          <input type="text" id="f-group" data-field="group" autocomplete="off" placeholder="Maple Street Neighbors" />
+        </div>
+        <div class="field">
+          <label for="f-place">Your town or neighborhood</label>
+          <input type="text" id="f-place" data-field="place" autocomplete="off" placeholder="Maple County" />
+        </div>
+        <div class="field">
+          <label for="f-target">Who decides?</label>
+          <span class="hint">The board, agency or person who can say yes.</span>
+          <input type="text" id="f-target" data-field="target" autocomplete="off" placeholder="The town board" />
+        </div>
+        <div class="field">
+          <label for="f-change">What change do we want?</label>
+          <span class="hint">One sentence. If it takes three, it isn't clear yet.</span>
+          <textarea id="f-change" data-field="change" rows="3"></textarea>
+        </div>
+        <div class="field">
+          <label for="f-date">Action date</label>
+          <input type="date" id="f-date" data-field="date" />
+        </div>
+        <div class="field">
+          <label for="f-ask">Our one shared ask</label>
+          <span class="hint">What everyone says, in the same words.</span>
+          <textarea id="f-ask" data-field="ask" rows="2"></textarea>
+        </div>
+        <div class="field">
+          <label for="f-owner">Lead owner</label>
+          <span class="hint">A first name or nickname is plenty. Leave phone numbers off the paper.</span>
+          <input type="text" id="f-owner" data-field="owner" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="f-backup">Backup</label>
+          <input type="text" id="f-backup" data-field="backup" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="f-next">Next check-in and handoff notes</label>
+          <textarea id="f-next" data-field="next" rows="2"></textarea>
+        </div>
+
+        <div class="check-row">
+          <label><input type="checkbox" id="keep-sheet" /> Keep my draft on this device</label>
+          <button type="button" class="btn btn--paper btn--small" id="clear-sheet">Clear</button>
+        </div>
+        <button type="button" class="btn" id="print-sheet">Print or save as PDF</button>
+      </form>
+
+      <article class="sheet" id="sheet" aria-label="Your Action Sheet, ready to print">
+        <h2>Grassroots Action Sheet</h2>
+        <p class="sheet-lead">Share only what partners need. Keep private contacts off this paper copy.</p>
+
+        <h3><span>01</span>Name the change</h3>
+        <div class="sheet-grid">
+          <div class="box"><b>Group and place</b><p data-out="group-place"></p></div>
+          <div class="box"><b>Who decides</b><p data-out="target"></p></div>
+        </div>
+        <div class="box"><b>What change do we want?</b><p data-out="change"></p></div>
+
+        <h3><span>02</span>The ask</h3>
+        <div class="sheet-grid">
+          <div class="box"><b>Action date</b><p data-out="date"></p></div>
+          <div class="box"><b>Our one shared ask</b><p data-out="ask"></p></div>
+        </div>
+
+        <h3><span>03</span>Share the work</h3>
+        <div class="sheet-grid">
+          <div class="box"><b>Lead owner</b><p data-out="owner"></p></div>
+          <div class="box"><b>Backup</b><p data-out="backup"></p></div>
+        </div>
+        <div class="box"><b>Next check-in and handoff notes</b><p data-out="next"></p></div>
+
+        <h3><span>04</span>Report back (this starts the next loop)</h3>
+        <div class="sheet-grid">
+          <div class="box tall"><b>What happened? What did you see?</b></div>
+          <div class="box tall"><b>Who follows up, and by when?</b></div>
+        </div>
+
+        <p class="sheet-foot">Made with the free Action Sheet at grassrootsorganizing.org</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section no-print">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <span class="kicker">The short answer</span>
+        <h2>What is an Action Sheet?</h2>
+        <p class="answer">
+          It's one page that answers four questions: what change do we want, who can make it happen, what exactly are we
+          asking for, and who follows up. If your group can fill it in, you have a campaign. If you can't, you have a
+          complaint.
+        </p>
+      </div>
+
+      <div class="grid cols-2">
+        <div class="card stack">
+          <h3>How to use it</h3>
+          <ol>
+            <li>Fill it in together, out loud, at one meeting.</li>
+            <li>Print a copy for everyone who's doing a piece of the work.</li>
+            <li>After the action, fill in box 04 by hand: what happened, and who checks next.</li>
+            <li>That last box is your next sheet. Keep going until the change is real.</li>
+          </ol>
+        </div>
+        <div class="card card--teal stack">
+          <h3>Want the sheet to fill itself in?</h3>
+          <p>
+            In the full app, the Action Sheet is built from your live campaign, and closing one loop opens the next one
+            for you.
+          </p>
+          <div class="btn-row">
+            <a class="btn" href="/pilot/">Book a pilot demo</a>
+            <a class="btn btn--paper" href="/features/#follow-up-loops">How the loops work</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<script>
+  import '../../components/tools/action-sheet.ts';
+</script>

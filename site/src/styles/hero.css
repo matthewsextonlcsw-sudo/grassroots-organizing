@@ -1,0 +1,453 @@
+/* The paper-craft hero.
+   Layout first, then the drawing's colors, then one block of rules per story beat.
+   Beats are classes on the svg: b1 … b5 add up, so b3 means "beats 1, 2 and 3 have happened". */
+
+/* ---------- layout ---------- */
+
+.hero {
+  container: hero / inline-size;
+  position: relative;
+  background: #4a3122;
+  border-bottom: var(--border);
+}
+
+.hero-frame {
+  position: relative;
+  overflow: hidden;
+}
+
+/* The drawing keeps its shape. It is as wide as it can be while the whole scene,
+   roots included, still fits on one screen. The scenery itself is drawn far past
+   both edges, so wide screens show more street instead of empty bars. */
+.hero-stagebox {
+  position: relative;
+  container: stage / inline-size;
+  margin-inline: auto;
+  width: min(100%, 75rem, max(46rem, calc((100svh - 4.75rem) / 0.6334)));
+}
+
+.hero-card {
+  position: absolute;
+  z-index: 3;
+  left: clamp(0.9rem, 3.2%, 2.75rem);
+  top: clamp(0.9rem, 3.2%, 2.5rem);
+  width: min(42rem, 62%);
+  background: var(--paper);
+  border: 2.5px solid var(--ink);
+  border-radius: var(--radius-l);
+  padding: clamp(0.9rem, 2cqw, 1.6rem) clamp(1.1rem, 2.4cqw, 1.9rem) clamp(1rem, 2.2cqw, 1.7rem);
+  box-shadow: var(--cut-strong);
+}
+
+.hero-card h1 {
+  font-size: clamp(1.6rem, 3.5cqw, 2.55rem);
+  margin-block: 0.3rem 0.55rem;
+}
+
+.hero-card .kicker {
+  margin: 0;
+}
+
+.hero-card .hero-sub {
+  color: var(--ink-soft);
+  font-size: clamp(0.92rem, 1.5cqw, 1.08rem);
+  margin-bottom: 0.95rem;
+}
+
+.hero-scene {
+  position: relative;
+  z-index: 1;
+  perspective: 1100px;
+}
+
+.hero-tilt {
+  transition: transform 0.25s ease-out;
+  transform-origin: 50% 70%;
+}
+
+svg.stage {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  font-family: var(--font-display);
+}
+
+.hero-controls {
+  position: absolute;
+  right: 0.9rem;
+  bottom: 0.8rem;
+  z-index: 4;
+  display: flex;
+  gap: 0.45rem;
+}
+
+.hero-controls button {
+  font: 600 0.84rem / 1 var(--font-display);
+  color: var(--ink);
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  padding: 0.5em 0.9em;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 rgb(0 0 0 / 0.35);
+}
+
+.hero-controls button:hover {
+  background: var(--mustard);
+}
+
+.hero-badges {
+  background: var(--paper);
+  border-top: var(--border);
+  padding-block: 0.8rem;
+}
+
+.hero-badges .badges {
+  justify-content: center;
+}
+
+/* card above the scene: narrow screens, and very short ones */
+@container hero (max-width: 980px) {
+  .hero-stagebox {
+    width: 100%;
+  }
+
+  .hero-card {
+    position: relative;
+    left: auto;
+    top: auto;
+    width: auto;
+    border-width: 0 0 2.5px;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 1.4rem var(--gutter) 1.5rem;
+  }
+
+  .hero-card h1 {
+    font-size: clamp(1.8rem, 1.1rem + 3.4vw, 2.6rem);
+  }
+
+  .hero-card .hero-sub {
+    font-size: var(--step-0);
+  }
+
+  .hero-scene {
+    overflow: hidden;
+  }
+
+  /* crop the empty top of the sky when the card sits above the scene */
+  .hero-scene svg.stage {
+    margin-top: -19.67%;
+  }
+}
+
+@media (max-height: 560px) {
+  .hero-stagebox {
+    width: 100%;
+  }
+
+  .hero-card {
+    position: relative;
+    left: auto;
+    top: auto;
+    width: auto;
+    border-width: 0 0 2.5px;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 1.4rem var(--gutter) 1.5rem;
+  }
+
+  .hero-card h1 {
+    font-size: clamp(1.8rem, 1.1rem + 3.4vw, 2.6rem);
+  }
+
+  .hero-card .hero-sub {
+    font-size: var(--step-0);
+  }
+
+  .hero-scene {
+    overflow: hidden;
+  }
+
+  /* crop the empty top of the sky when the card sits above the scene */
+  .hero-scene svg.stage {
+    margin-top: -19.67%;
+  }
+}
+
+/* ---------- colors: night by default, day once beat 5 arrives ---------- */
+
+.stage {
+  --hillFar: #27475a;
+  --hillNear: #1f3d3a;
+  --lawn: #2b5140;
+  --street: #46515f;
+  --dash: #6f7a89;
+  --lip: #23493a;
+  --w1: #7b4650;
+  --r1: #16333f;
+  --w2: #7d6537;
+  --r2: #4a2530;
+  --w3: #3e6672;
+  --r3: #172a3d;
+  --w4: #7c7f8a;
+  --r4: #5c2c33;
+  --door: #3a2226;
+  --win: #223548;
+  --thw: #7c7f8a;
+  --thc: #9aa0ad;
+  --thr: #5d6370;
+  --ths: #575d6b;
+  --tht: #e6e9ee;
+  --cloud: #3c5674;
+}
+
+.stage.b5 {
+  --hillFar: #86b9a8;
+  --hillNear: #5e9e55;
+  --lawn: #74b24f;
+  --street: #e7dcc8;
+  --dash: #c2b08c;
+  --lip: #5a9a3f;
+  --w1: #e8765a;
+  --r1: #1f5d59;
+  --w2: #e9a820;
+  --r2: #8c2817;
+  --w3: #7fc1b8;
+  --r3: #26415a;
+  --w4: #f6ecd4;
+  --r4: #b83a24;
+  --door: #6d2a1c;
+  --win: #cfe3ea;
+  --thw: #f6ecd4;
+  --thc: #fffdf8;
+  --thr: #d8cbb0;
+  --ths: #cfc3ab;
+  --tht: #1b1a18;
+  --cloud: #ffffff;
+}
+
+.stage [class*='f-'] {
+  transition: fill 1.7s ease;
+}
+
+.stage .f-hillFar { fill: var(--hillFar); }
+.stage .f-hillNear { fill: var(--hillNear); }
+.stage .f-lawn { fill: var(--lawn); }
+.stage .f-street { fill: var(--street); }
+.stage .f-lip { fill: var(--lip); }
+.stage .f-cloud { fill: var(--cloud); }
+.stage .f-w1 { fill: var(--w1); }
+.stage .f-w2 { fill: var(--w2); }
+.stage .f-w3 { fill: var(--w3); }
+.stage .f-w4 { fill: var(--w4); }
+.stage .f-r1 { fill: var(--r1); }
+.stage .f-r2 { fill: var(--r2); }
+.stage .f-r3 { fill: var(--r3); }
+.stage .f-r4 { fill: var(--r4); }
+.stage .f-door { fill: var(--door); }
+.stage .f-win { fill: var(--win); }
+.stage .f-thw { fill: var(--thw); }
+.stage .f-thc { fill: var(--thc); }
+.stage .f-thr { fill: var(--thr); }
+.stage .f-ths { fill: var(--ths); }
+.stage .f-tht { fill: var(--tht); }
+
+/* ---------- line work ---------- */
+
+.stage .ink { stroke: #1b1a18; stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; }
+.stage .ink2 { stroke: #1b1a18; stroke-width: 2.4; stroke-linejoin: round; stroke-linecap: round; }
+.stage .ink-thin { stroke: #1b1a18; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.stage .canopy-ink { stroke-width: 6; }
+.stage .shade { fill: #060d16; opacity: 0.32; }
+.stage .s-dash { stroke: var(--dash); stroke-width: 4; stroke-dasharray: 26 22; transition: stroke 1.7s ease; }
+.stage .stem-ink { fill: none; stroke: #1b1a18; stroke-width: 7; stroke-linecap: round; }
+.stage .stem { fill: none; stroke: #56b04a; stroke-width: 3.5; stroke-linecap: round; }
+.stage .pole { fill: none; stroke: #1b1a18; stroke-width: 6; stroke-linecap: round; }
+.stage .tick { fill: none; stroke: #ffffff; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.stage .arm,
+.stage .seed-crack { fill: none; }
+.stage .mic-stand { stroke: #1b1a18; stroke-width: 4.5; stroke-linecap: round; }
+.stage .flyer-lines { fill: none; stroke-width: 2; stroke-linecap: round; }
+.stage .roots { fill: none; stroke: #f0d48a; stroke-width: 5; stroke-linecap: round; }
+.stage .hall-sign { font-size: 12px; font-weight: 600; letter-spacing: 2.4px; transition: fill 1.7s ease; }
+.stage .pin-num { font-size: 16px; font-weight: 600; fill: #ffffff; }
+.stage .timer-text { font-size: 19px; font-weight: 600; fill: #2f8f4e; }
+.stage:not(.b5) .timer-text { fill: #b83a24; }
+
+.stage .pop { transform-box: fill-box; transform-origin: 50% 100%; }
+.stage .ctr,
+.stage .rays { transform-box: fill-box; transform-origin: 50% 50%; }
+
+/* ---------- sky ---------- */
+
+.stage .dawn { opacity: 0; transition: opacity 1.8s ease; }
+.stage.b5 .dawn { opacity: 1; }
+.stage .moon,
+.stage .stars { transition: opacity 1.4s ease; }
+.stage.b5 .moon,
+.stage.b5 .stars { opacity: 0; }
+.stage .sun { transform: translateY(190px); transition: transform 2.2s var(--ease-out); }
+.stage.b5 .sun { transform: none; }
+
+/* ---------- beat 1: the porch light ---------- */
+
+.stage .seedglow { opacity: 0; transition: opacity 0.8s; }
+.stage.b1 .seedglow { opacity: 1; }
+.stage .sprout { transform: scale(0); transition: transform 1s var(--ease-pop) 0.5s; }
+.stage.b1 .sprout { transform: scale(1); }
+.stage.b5 .sprout { transform: scale(0); transition-delay: 0s; }
+.stage .glow { opacity: 0; transition: opacity 0.7s ease; }
+.stage .lit { opacity: 0; transition: opacity 0.6s ease; }
+.stage.b1 .g1,
+.stage.b1 .l1 { opacity: 1; }
+.stage .person { opacity: 0; transform: translateY(10px) scale(0.6); transition: opacity 0.5s ease, transform 1.9s cubic-bezier(0.45, 0.05, 0.3, 1); }
+.stage.b1 .pA { opacity: 1; transform: none; transition-delay: 0.5s; }
+
+/* ---------- beat 2: neighbors connect ---------- */
+
+.stage .root { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 1.3s ease; }
+.stage.b1 .root.r0 { stroke-dashoffset: 0; transition-delay: 0.3s; }
+.stage.b2 .root.r1 { stroke-dashoffset: 0; }
+.stage.b2 .root.r2 { stroke-dashoffset: 0; transition-delay: 0.55s; }
+.stage.b2 .root.r3 { stroke-dashoffset: 0; transition-delay: 1.1s; }
+.stage.b4 .root.r4 { stroke-dashoffset: 0; }
+.stage .node { opacity: 0; transition: opacity 0.4s ease; }
+.stage.b2 .node.n1 { opacity: 1; transition-delay: 0.9s; }
+.stage.b2 .node.n2 { opacity: 1; transition-delay: 1.45s; }
+.stage.b2 .node.n3 { opacity: 1; transition-delay: 2s; }
+.stage.b4 .node.n4 { opacity: 1; transition-delay: 1s; }
+.stage.b2 .g2,
+.stage.b2 .l2 { opacity: 1; transition-delay: 1s; }
+.stage.b2 .g3,
+.stage.b2 .l3 { opacity: 1; transition-delay: 1.55s; }
+.stage.b2 .g4,
+.stage.b2 .l4 { opacity: 1; transition-delay: 2.1s; }
+.stage.b2 .pB { opacity: 1; transform: none; transition-delay: 1.1s; }
+.stage.b2 .pC { opacity: 1; transform: none; transition-delay: 1.65s; }
+.stage.b2 .pD { opacity: 1; transform: none; transition-delay: 2.2s; }
+.stage.b2 .pE { opacity: 1; transform: none; transition-delay: 0.4s; }
+
+/* ---------- beat 3: the walk ---------- */
+
+.stage .arrow { opacity: 0; transition: opacity 0.5s ease; }
+.stage.b3 .arrow { opacity: 1; }
+.stage.b3 .a2 { transition-delay: 0.25s; }
+.stage.b3 .a3 { transition-delay: 0.5s; }
+.stage.b3 .a4 { transition-delay: 0.75s; }
+.stage.b5 .arrow { opacity: 0; transition-delay: 0s; }
+.stage .pin { transform: scale(0); transition: transform 0.55s var(--ease-pop); }
+.stage.b3 .pin { transform: scale(1); }
+.stage.b3 .pin.k2 { transition-delay: 0.35s; }
+.stage.b3 .pin.k3 { transition-delay: 0.7s; }
+.stage.b5 .pin { transform: scale(0); transition-delay: 0s; }
+.stage .flyer { opacity: 0; }
+
+/* ---------- beat 4: the mic ---------- */
+
+.stage .hall { transform: scaleY(0); transition: transform 1s cubic-bezier(0.34, 1.4, 0.64, 1); }
+.stage.b4 .hall { transform: scaleY(1); }
+.stage .mic { transform: scale(0); transition: transform 0.6s var(--ease-pop) 0.8s; }
+.stage.b4 .mic { transform: scale(1); }
+.stage .wave { opacity: 0; fill: none; stroke: #ffd86b; stroke-width: 4; stroke-linecap: round; }
+.stage .bubble { transform: scale(0); transition: transform 0.5s var(--ease-pop) 1.3s; }
+.stage.b4 .bubble { transform: scale(1); }
+.stage.b4 .l5,
+.stage.b4 .g5 { opacity: 1; transition-delay: 0.9s; }
+.stage.b4 .pD { transform: translate(52px, 2px); }
+.stage.b4 .pC { transform: translate(178px, 0); }
+.stage.b4 .pB { transform: translate(304px, 3px); }
+.stage.b4 .pE { transform: translate(408px, -1px); }
+.stage.b4 .pA { transform: translate(462px, 2px); }
+.stage.b4 .person { transition-delay: 0s; }
+
+/* ---------- beat 5: the change ---------- */
+
+.stage .stripe { transform: scaleY(0); transition: transform 0.45s var(--ease-pop); }
+.stage.b5 .stripe { transform: scaleY(1); }
+.stage.b5 .s2 { transition-delay: 0.12s; }
+.stage.b5 .s3 { transition-delay: 0.24s; }
+.stage.b5 .s4 { transition-delay: 0.36s; }
+.stage.b5 .s5 { transition-delay: 0.48s; }
+.stage .tree { transform: scale(0); transition: transform 0.9s var(--ease-pop) 0.5s; }
+.stage.b5 .tree { transform: scale(1); }
+.stage.b5 .g6 { opacity: 1; transition-delay: 0.6s; }
+.stage .check { transform: scale(0); transition: transform 0.6s var(--ease-pop) 1s; }
+.stage.b5 .check { transform: scale(1); }
+.stage .conf { opacity: 0; }
+.stage.b5 .glow { opacity: 0.55; }
+.stage.b5 .lit { opacity: 1; }
+
+/* ---------- loops: only once the script says the scene is live ---------- */
+
+.stage.live .star { animation: hero-twinkle 2.6s ease-in-out infinite; }
+.stage.live .cloud { animation: hero-drift 16s ease-in-out infinite alternate; }
+.stage.live .cloud.c2 { animation-duration: 22s; animation-direction: alternate-reverse; }
+.stage.live.b1 .seedglow { animation: hero-pulse 2.2s ease-in-out infinite; }
+.stage.live .bob { animation: hero-bob 1.1s ease-in-out infinite alternate; }
+.stage.live .pB .bob { animation-delay: 0.2s; }
+.stage.live .pC .bob { animation-delay: 0.45s; }
+.stage.live .pD .bob { animation-delay: 0.1s; }
+.stage.live .pE .bob { animation-delay: 0.6s; }
+.stage.live.b3 .arrow .mv { animation: hero-march 1s ease-in-out infinite alternate; }
+.stage.live.b3 .flyer { animation: hero-fly 2.6s ease-in-out infinite; }
+.stage.live.b3 .flyer.fl2 { animation-delay: 0.8s; }
+.stage.live.b3 .flyer.fl3 { animation-delay: 1.6s; }
+.stage.live.b4 .wave { animation: hero-wave 1.4s ease-out infinite; }
+.stage.live.b4 .wave.w2 { animation-delay: 0.25s; }
+.stage.live.b4 .wave.w3 { animation-delay: 0.5s; }
+.stage.live.b5 .rays { animation: hero-spin 60s linear infinite; }
+.stage.live.b5 .conf { animation: hero-confetti 3.2s ease-in infinite; }
+.stage.live.b5 .flyer,
+.stage.live.b5 .wave,
+.stage.live.b5 .arrow .mv { animation: none; }
+
+.stage .d1 { animation-delay: 0.35s; }
+.stage .d2 { animation-delay: 0.7s; }
+.stage .d3 { animation-delay: 1.05s; }
+.stage .d4 { animation-delay: 1.4s; }
+.stage .d5 { animation-delay: 1.75s; }
+.stage .d6 { animation-delay: 2.1s; }
+.stage .d7 { animation-delay: 2.45s; }
+
+/* ---------- depth: layers slide a little when the mouse moves ---------- */
+
+.stage .L { transition: transform 0.25s ease-out; }
+.stage .L1 { transform: translate(calc(var(--mx, 0) * -5px), calc(var(--my, 0) * -2px)); }
+.stage .L2 { transform: translate(calc(var(--mx, 0) * -10px), calc(var(--my, 0) * -3px)); }
+.stage .L3 { transform: translate(calc(var(--mx, 0) * -17px), calc(var(--my, 0) * -4px)); }
+.stage .L4 { transform: translate(calc(var(--mx, 0) * -25px), calc(var(--my, 0) * -5px)); }
+
+/* ---------- stopping motion ---------- */
+
+.stage.paused * { animation-play-state: paused !important; }
+.stage.rewind * { transition: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .stage:not(.live) *,
+  .hero-tilt {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+@keyframes hero-spin { to { transform: rotate(360deg); } }
+@keyframes hero-twinkle { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+@keyframes hero-drift { from { transform: translateX(-18px); } to { transform: translateX(22px); } }
+@keyframes hero-pulse { 0%, 100% { opacity: 0.45; } 50% { opacity: 1; } }
+@keyframes hero-march { from { transform: translateX(-7px); } to { transform: translateX(11px); } }
+@keyframes hero-bob { from { transform: translateY(0); } to { transform: translateY(-3px); } }
+@keyframes hero-wave { 0% { opacity: 0; transform: scale(0.6); } 30% { opacity: 1; } 100% { opacity: 0; transform: scale(1.25); } }
+@keyframes hero-fly {
+  0% { transform: translate(0, 0) rotate(-14deg); opacity: 0; }
+  12% { opacity: 1; }
+  50% { transform: translate(74px, -58px) rotate(16deg); opacity: 1; }
+  88% { opacity: 1; }
+  100% { transform: translate(148px, 8px) rotate(-9deg); opacity: 0; }
+}
+@keyframes hero-confetti {
+  0% { transform: translateY(-30px) rotate(0); opacity: 0; }
+  15% { opacity: 1; }
+  100% { transform: translateY(150px) rotate(300deg); opacity: 0; }
+}

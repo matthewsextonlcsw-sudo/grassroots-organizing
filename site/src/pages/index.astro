@@ -1,0 +1,469 @@
+---
+import MailButton from '../components/MailButton.astro';
+import Hero from '../components/hero/Hero.astro';
+import Base from '../layouts/Base.astro';
+import { getPosts } from '../lib/blog.ts';
+import { SITE } from '../lib/site.ts';
+
+// the first three posts this build contains; a launch build with none simply has no blog strip
+const featured = (await getPosts()).slice(0, 3);
+
+const steps = [
+  {
+    title: 'Start with one porch',
+    text: 'Name the change you want and the board that decides it. The one-page Action Sheet gets it on paper in ten minutes.',
+    href: '/tools/action-sheet/',
+    link: 'Fill in an Action Sheet',
+  },
+  {
+    title: 'Connect the neighbors',
+    text: "Set up small pods, each with a lead and a backup. Turn on Anonymous Mode and nobody's phone number or email is stored.",
+    href: '/features/#anonymous-mode',
+    link: 'How Anonymous Mode works',
+  },
+  {
+    title: 'Walk the block',
+    text: 'Arrow walk maps put your stops in the shortest order and estimate the walk time. Print the sheet and go.',
+    href: '/features/#walk-maps',
+    link: 'See the walk maps',
+  },
+  {
+    title: 'Step up to the mic',
+    text: 'Build a three-part comment, check that it fits the time limit, and practice against a real countdown.',
+    href: '/tools/speech-timer/',
+    link: 'Open the free timer',
+  },
+  {
+    title: 'Stay on it after the vote',
+    text: "A win on paper isn't a win on the street. Every official vote starts a 90-day watch, so someone checks that it really happened.",
+    href: '/features/#follow-up-loops',
+    link: 'How the follow-up loops work',
+  },
+];
+
+const faqs = [
+  {
+    q: 'Who is it for?',
+    a: "Any lawful community group: neighborhood associations, PTAs, tenant groups, environmental groups, youth civic labs, local clubs. If you're trying to change something local and you care about your members' privacy, it's for you.",
+  },
+  {
+    q: 'Is it partisan?',
+    a: "No. It's a tool, not a side. We don't back candidates or parties. For a group set up as a 501(c)(3) charity, the app refuses any campaign aimed at a candidate or a party.",
+  },
+  {
+    q: 'Where does our data live?',
+    a: 'On your own machine. The app keeps its records in a file on the computer that runs it. Map tiles, street routes and weather alerts are fetched from outside services, and our privacy-first page lists exactly which ones.',
+  },
+  {
+    q: 'What does it cost?',
+    a: 'The self-hosted version is free, and you can ask us for the build today. A Managed Pod, where we host it for you, is $19 a month. Founding pilots are opening now.',
+  },
+  {
+    q: 'Do we need a tech person?',
+    a: 'Running it yourself takes some comfort with computers today. If that is not you, ask about a founding pilot and we will talk through setup with you. The free tools on this site need nothing at all.',
+  },
+  {
+    q: "What isn't finished yet?",
+    a: 'Managed hosting, a public download and our own map routing are still being built. We keep an honest list on the privacy-first page, and update it as things ship.',
+  },
+];
+
+const schema = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    name: SITE.publisher,
+    url: SITE.publisherUrl,
+    email: SITE.email,
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebSite',
+    name: SITE.name,
+    url: SITE.url,
+    description: SITE.summary,
+    publisher: { '@type': 'Organization', name: SITE.publisher, url: SITE.publisherUrl },
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    name: SITE.name,
+    url: SITE.url,
+    description: SITE.summary,
+    applicationCategory: 'Community organizing software',
+    publisher: { '@type': 'Organization', name: SITE.publisher, url: SITE.publisherUrl },
+    offers: [
+      { '@type': 'Offer', name: 'Self-hosted', price: '0', priceCurrency: 'USD', description: 'Free. Available by request.' },
+      {
+        '@type': 'Offer',
+        name: 'Managed Pod',
+        price: '19',
+        priceCurrency: 'USD',
+        description: 'Per month. Founding pilots are opening; request a spot.',
+      },
+    ],
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: faqs.map((item) => ({
+      '@type': 'Question',
+      name: item.q,
+      acceptedAnswer: { '@type': 'Answer', text: item.a },
+    })),
+  },
+];
+---
+
+<Base
+  title="Grassroots Organizing: privacy-first tools for local change"
+  description="Walk maps, a three-minute testimony timer, follow-up loops and an anonymous mode for community groups. Runs on your own machine. No ads, no data selling."
+  path="/"
+  schema={schema}
+>
+  <Hero />
+
+  <section class="section">
+    <div class="wrap what">
+      <div class="stack">
+        <span class="kicker">The short answer</span>
+        <h2>What is Grassroots Organizing?</h2>
+        <p class="answer">{SITE.summary}</p>
+        <p class="measure">
+          It's built for small groups doing real things in real towns: getting a crosswalk, saving a library budget,
+          keeping a creek clean. It's open to any lawful group, and it doesn't take sides.
+        </p>
+      </div>
+      <aside class="who card card--mustard card--tilt-r">
+        <span class="sticker sticker--teal">Made for</span>
+        <ul class="checks">
+          <li>Neighborhood and block associations</li>
+          <li>PTAs and school groups</li>
+          <li>Tenant groups</li>
+          <li>Environmental and coastal groups</li>
+          <li>Youth civic labs</li>
+          <li>Local clubs and coalitions</li>
+        </ul>
+      </aside>
+    </div>
+  </section>
+
+  <section class="section band band--teal">
+    <div class="wrap how">
+      <div class="stack how-head">
+        <span class="kicker">How a local win actually happens</span>
+        <h2>Five steps, one block at a time</h2>
+        <p class="lede">Big change is usually small work, done in order, by people who know each other.</p>
+        <p><a class="btn btn--paper" href="/features/">See every feature</a></p>
+      </div>
+      <ol class="steps">
+        {
+          steps.map((step, index) => (
+            <li class="step">
+              <span class="step-num" aria-hidden="true">
+                {index + 1}
+              </span>
+              <div class="card step-card">
+                <h3>{step.title}</h3>
+                <p>{step.text}</p>
+                <p>
+                  <a href={step.href}>{step.link}</a>
+                </p>
+              </div>
+            </li>
+          ))
+        }
+      </ol>
+    </div>
+  </section>
+
+  <section class="section band band--dusk">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <span class="sticker">Proven, not promised</span>
+        <h2>Three things you can check</h2>
+        <p class="lede">We'd rather tell you less and have all of it be true.</p>
+      </div>
+      <div class="grid cols-3 proof">
+        <article class="card">
+          <h3>A guardrail for 501(c)(3) groups</h3>
+          <p>
+            For a group set up as a charity, the app refuses any campaign aimed at a candidate or a party. An automated
+            test checks it.
+          </p>
+        </article>
+        <article class="card card--tilt-l">
+          <h3>Anonymous Mode stores no phone or email</h3>
+          <p>
+            Turn it on and the app refuses phone numbers and emails. Everyone gets a codename like Oak-482 in place of a
+            name. A test checks that too.
+          </p>
+        </article>
+        <article class="card">
+          <h3>The helper is off until you turn it on</h3>
+          <p>
+            An optional offline coach can time a draft and sharpen an ask. It starts switched off, and nothing goes to a
+            cloud AI.
+          </p>
+        </article>
+      </div>
+      <p><a href="/privacy-first/#not-built-yet">See the honest list of what isn't built yet</a></p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <span class="kicker">Free, no sign-up</span>
+        <h2>Two tools you can use right now</h2>
+        <p class="lede">They run in your browser. Nothing you type is sent anywhere.</p>
+      </div>
+      <div class="grid cols-2 tools">
+        <article class="card card--mustard">
+          <span class="sticker sticker--paper">3:00</span>
+          <h3>Public comment timer</h3>
+          <p>Paste your comment, see if it fits the limit, then practice with a countdown that turns color when it's time to wrap up.</p>
+          <p><a class="btn" href="/tools/speech-timer/">Open the timer</a></p>
+        </article>
+        <article class="card card--teal">
+          <span class="sticker">1 page</span>
+          <h3>Action Sheet</h3>
+          <p>One page that names the change, the decision-maker, the ask, and who follows up. Fill it in and print it.</p>
+          <p><a class="btn" href="/tools/action-sheet/">Fill in a sheet</a></p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section band band--mustard">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <span class="kicker">Pricing</span>
+        <h2>Free to run yourself. $19 a month if we host it.</h2>
+      </div>
+      <div class="grid cols-3">
+        <article class="card">
+          <h3>Self-hosted</h3>
+          <p class="price">Free</p>
+          <p>Runs on your own computer. Ask us and we'll send the build.</p>
+        </article>
+        <article class="card">
+          <h3>Managed Pod</h3>
+          <p class="price">$19 <span>a month</span></p>
+          <p>We host a pod for your group. Founding pilots are opening now.</p>
+        </article>
+        <article class="card">
+          <h3>Founding pilot</h3>
+          <p class="price">Let's talk</p>
+          <p>Be one of the first groups. We'll walk through setup together.</p>
+        </article>
+      </div>
+      <div class="btn-row">
+        <a class="btn" href="/pricing/">See pricing</a>
+        <a class="btn btn--paper" href="/pilot/">Book a pilot demo</a>
+      </div>
+    </div>
+  </section>
+
+  {
+    featured.length > 0 && (
+      <section class="section">
+        <div class="wrap stack-l">
+          <div class="stack">
+            <span class="kicker">Field notes</span>
+            <h2>Learn the moves before the meeting</h2>
+            <p class="lede">Short, plain guides. Every claim links to where it came from.</p>
+          </div>
+          <div class="grid cols-3 notes">
+            {featured.map((post) => (
+              <article class="card">
+                <span class="kicker">{post.entry.data.kicker}</span>
+                <h3>
+                  <a href={post.path}>{post.entry.data.title}</a>
+                </h3>
+                <p>{post.entry.data.description}</p>
+              </article>
+            ))}
+          </div>
+          <p>
+            <a href="/blog/">Read all the posts</a>. Choosing a tool? <a href="/compare/">See how ours compares, with sources</a>.
+          </p>
+        </div>
+      </section>
+    )
+  }
+
+  <section class="section">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <span class="kicker">Questions</span>
+        <h2>Straight answers</h2>
+      </div>
+      <div class="faq">
+        {
+          faqs.map((item) => (
+            <details>
+              <summary>{item.q}</summary>
+              <div>
+                <p>{item.a}</p>
+              </div>
+            </details>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section class="section--tight">
+    <div class="wrap">
+      <div class="card closing">
+        <h2>Got a fight coming up?</h2>
+        <p class="lede">Tell us what you're working on. We'll show you how the tools fit it.</p>
+        <div class="btn-row">
+          <MailButton draft="pilot" label="Book a pilot demo" />
+          <a class="btn btn--paper" href="/tools/">Try the free tools first</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .what {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: var(--space-5);
+    align-items: start;
+  }
+
+  .who .sticker {
+    margin-bottom: var(--space-3);
+  }
+
+  .how {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr);
+    gap: var(--space-5);
+    align-items: start;
+  }
+
+  .how-head {
+    position: sticky;
+    top: 6rem;
+  }
+
+  /* the steps hang off one root line, like the roots in the hero */
+  .steps {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: var(--space-4);
+    position: relative;
+  }
+
+  .steps::before {
+    content: '';
+    position: absolute;
+    left: 1.45rem;
+    top: 1rem;
+    bottom: 1rem;
+    width: 5px;
+    border-radius: 3px;
+    background: var(--teal);
+  }
+
+  .step {
+    display: grid;
+    grid-template-columns: 3rem minmax(0, 1fr);
+    gap: var(--space-3);
+    align-items: start;
+    margin: 0;
+    position: relative;
+  }
+
+  .step-num {
+    width: 3rem;
+    height: 3rem;
+    display: grid;
+    place-items: center;
+    border: var(--border);
+    border-radius: 50%;
+    background: var(--mustard);
+    font: 600 1.35rem / 1 var(--font-display);
+    box-shadow: 3px 3px 0 rgb(27 26 24 / 0.2);
+  }
+
+  .step:nth-child(even) .step-card {
+    transform: rotate(0.5deg);
+  }
+
+  .step-card p + p {
+    margin-top: var(--space-2);
+  }
+
+  .proof .card {
+    color: var(--ink);
+  }
+
+  .tools .card,
+  .closing {
+    display: grid;
+    gap: var(--space-3);
+    justify-items: start;
+  }
+
+  .tools .sticker {
+    font-size: 1rem;
+  }
+
+  .notes .card {
+    display: grid;
+    gap: var(--space-2);
+    align-content: start;
+  }
+
+  .notes .kicker {
+    margin-bottom: 0;
+  }
+
+  .notes h3 a {
+    color: var(--ink);
+    text-decoration-color: var(--brick);
+    text-decoration-thickness: 3px;
+  }
+
+  /* the first note is the guide, so it gets the loud paper */
+  .notes .card:first-child {
+    background: var(--mustard-soft);
+    transform: rotate(-0.6deg);
+  }
+
+  .price {
+    font: 600 var(--step-3) / 1.1 var(--font-display);
+    margin-block: 0.25rem 0.5rem;
+  }
+
+  .price span {
+    font-size: var(--step-0);
+    font-weight: 500;
+    color: var(--ink-soft);
+  }
+
+  .closing {
+    background: var(--teal-soft);
+    padding: clamp(1.5rem, 1rem + 3vw, 3rem);
+    border-radius: var(--radius-l);
+  }
+
+  @media (max-width: 820px) {
+    .what,
+    .how {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .how-head {
+      position: static;
+    }
+  }
+</style>

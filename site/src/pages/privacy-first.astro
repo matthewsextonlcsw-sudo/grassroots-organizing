@@ -1,0 +1,154 @@
+---
+import PageHead from '../components/PageHead.astro';
+import Base from '../layouts/Base.astro';
+
+const crumbs = [{ name: 'Privacy-first', path: '/privacy-first/' }];
+---
+
+<Base
+  title="How your group's data is handled"
+  description="Where your group's records live, what leaves your machine, what's been tested, and an honest list of what isn't built yet."
+  path="/privacy-first/"
+  crumbs={crumbs}
+>
+  <PageHead
+    kicker="Privacy-first"
+    title="Your people are not the product"
+    lede="Here's exactly where your group's information goes, what we've tested, and what still isn't finished."
+    crumbs={crumbs}
+  />
+
+  <section class="section">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <h2>The short answer</h2>
+        <p class="answer">
+          Your group's records stay on the machine that runs the app. Contact details are encrypted on disk. With
+          Anonymous Mode on, no phone numbers or emails are stored at all. There are no ads, no trackers, and no selling
+          of data.
+        </p>
+      </div>
+
+      <div class="grid cols-2">
+        <div class="card stack">
+          <h3>What stays on your machine</h3>
+          <ul class="checks">
+            <li>Your members, pods and rosters</li>
+            <li>Campaigns, loops and follow-up notes</li>
+            <li>Walk routes, stops and field notes</li>
+            <li>Leader messages and private briefs</li>
+            <li>Private nicknames, which stay in each leader's own browser</li>
+          </ul>
+        </div>
+
+        <div class="card card--mustard stack">
+          <h3>What leaves your machine</h3>
+          <p>A few features need outside services. Each one sees your internet address and what you asked for.</p>
+          <ul>
+            <li><strong>Map pictures</strong> come from OpenStreetMap, which sees the area you're viewing.</li>
+            <li><strong>Walking routes</strong> come from a public routing server, which sees your stops' locations.</li>
+            <li><strong>Weather alerts</strong> come from the National Weather Service for your map point.</li>
+            <li><strong>The news feed</strong> pulls headlines from a national news source.</li>
+          </ul>
+          <p class="small">None of these get names, phone numbers or emails.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section band band--dusk">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <span class="sticker">Checked by tests</span>
+        <h2>What we can prove today</h2>
+      </div>
+      <div class="grid cols-3 proof">
+        <div class="card">
+          <h3>Anonymous Mode refuses contact details</h3>
+          <p>
+            A test turns it on and tries to check someone in with a phone number. The app says no. The same test confirms
+            a typed name is swapped for a codename.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Outer rings never see contact info</h3>
+          <p>A test asks for the public view and confirms that no phone number or email comes back.</p>
+        </div>
+        <div class="card">
+          <h3>The helper strips personal details</h3>
+          <p>A test feeds the optional helper a phone number and an email and confirms both are removed first.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="not-built-yet">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <span class="kicker">The honest list</span>
+        <h2>What isn't built yet</h2>
+        <p class="lede">We'd rather you hear it from us.</p>
+      </div>
+      <div class="grid cols-3">
+        <div class="not-yet stack">
+          <h3>Managed hosting</h3>
+          <p>
+            The $19 Managed Pod is opening to founding pilots first. There's no online checkout yet. The app has not
+            run on a public server or been load-tested with a large group.
+          </p>
+        </div>
+        <div class="not-yet stack">
+          <h3>A public download</h3>
+          <p>The self-hosted version is free, but for now you get it by emailing us.</p>
+        </div>
+        <div class="not-yet stack">
+          <h3>Our own map routing</h3>
+          <p>Walking routes use a free public service today. Paid hosting will get its own routing first.</p>
+        </div>
+      </div>
+
+      <div class="card card--green stack shipped">
+        <span class="sticker sticker--teal">Just shipped</span>
+        <h3>Four things that got fixed in December 2026</h3>
+        <ul class="checks">
+          <li>
+            <strong>Sign-in on the server.</strong> Your ring now comes from a signed-in session. A test confirms that a
+            made-up ring number sent from the browser is ignored.
+          </li>
+          <li>
+            <strong>Keys that survive a restart.</strong> A test restarts the app, confirms encrypted contact details
+            still open, and confirms it refuses to start if the key is missing.
+          </li>
+          <li><strong>Real QR codes.</strong> Printed flyers now carry a real QR code instead of a placeholder.</li>
+          <li>
+            <strong>Codenames for everyone in Anonymous Mode.</strong> A typed name used to be kept as typed. Now the
+            app swaps it for a codename, and a test checks it.
+          </li>
+        </ul>
+      </div>
+      <p class="small muted">Last checked against the code on December 6, 2026.</p>
+    </div>
+  </section>
+
+  <section class="section--tight">
+    <div class="wrap">
+      <div class="card card--teal stack">
+        <h2>What about this website?</h2>
+        <p class="measure">
+          It follows the same rules. No ad pixels, no social trackers, and the free tools run entirely in your browser.
+        </p>
+        <p><a href="/privacy/">Read the site privacy page</a></p>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .proof .card {
+    color: var(--ink);
+  }
+
+  #not-built-yet {
+    scroll-margin-top: 5rem;
+  }
+</style>

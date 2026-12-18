@@ -1,0 +1,88 @@
+---
+import { SITE } from '../lib/site.ts';
+
+interface Props {
+  /** Shown before the address, for people whose email links don't open anything. */
+  lead?: string;
+}
+
+const { lead = 'No mail app set up? Write to' } = Astro.props;
+---
+
+<p class="copy-email small">
+  {lead}
+  <strong>{SITE.email}</strong>
+  <button type="button" class="copy-btn" data-copy={SITE.email}>Copy address</button>
+  <span class="copy-status" role="status" aria-live="polite"></span>
+</p>
+
+<style>
+  .copy-email {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.6rem;
+    color: var(--ink-soft);
+  }
+
+  .copy-email strong {
+    color: var(--ink);
+    word-break: break-all;
+  }
+
+  .copy-btn {
+    font: 600 0.86rem / 1 var(--font-display);
+    color: var(--ink);
+    background: var(--card);
+    border: 1.5px solid var(--ink);
+    border-radius: 999px;
+    padding: 0.4em 0.85em;
+    cursor: pointer;
+  }
+
+  .copy-btn:hover {
+    background: var(--mustard-soft);
+  }
+
+  .copy-status {
+    font-weight: 700;
+    color: var(--green);
+  }
+</style>
+
+<script>
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fall through to the older way
+    }
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.className = 'visually-hidden';
+    document.body.append(field);
+    field.select();
+    let copied = false;
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    field.remove();
+    return copied;
+  }
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.copy-btn')) {
+    button.addEventListener('click', async () => {
+      const status = button.parentElement?.querySelector('.copy-status');
+      const copied = await copyText(button.dataset.copy ?? '');
+      if (status) {
+        status.textContent = copied ? 'Copied.' : 'Could not copy. Please select the address by hand.';
+      }
+    });
+  }
+</script>

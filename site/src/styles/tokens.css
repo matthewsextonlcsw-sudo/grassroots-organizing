@@ -1,0 +1,62 @@
+/* Design tokens. One place for color, type, space and motion.
+   Ink, paper and brick come from the product dashboard, so the site and the app feel like one thing. */
+:root {
+  /* color */
+  --paper: #faf8f4;
+  --paper-2: #f3efe8;
+  --card: #fffdf8;
+  --ink: #1b1a18;
+  --ink-soft: #4a4640;
+  --line: #d9d0c1;
+  --brick: #b83a24;
+  --brick-deep: #8c2817;
+  --mustard: #e9a820;
+  --mustard-soft: #fbe9b4;
+  --teal: #1f6f6a;
+  --teal-soft: #d9ecea;
+  --coral: #e8765a;
+  --dusk: #26415a;
+  --lawn: #5e9e55;
+  --green: #2a6335;
+  --green-soft: #e2f1df;
+  --red-soft: #fbe3de;
+  --soil: #3b2a22;
+  --root: #f0d48a;
+  --white: #ffffff;
+
+  /* type */
+  --font-body: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --step--1: clamp(0.84rem, 0.82rem + 0.1vw, 0.9rem);
+  --step-0: clamp(1.0625rem, 1.02rem + 0.2vw, 1.1875rem);
+  --step-1: clamp(1.2rem, 1.12rem + 0.4vw, 1.4rem);
+  --step-2: clamp(1.45rem, 1.28rem + 0.8vw, 1.9rem);
+  --step-3: clamp(1.8rem, 1.45rem + 1.6vw, 2.7rem);
+  --step-4: clamp(2.15rem, 1.5rem + 3vw, 3.7rem);
+  --measure: 62ch;
+
+  /* space */
+  --space-1: 0.375rem;
+  --space-2: 0.625rem;
+  --space-3: 1rem;
+  --space-4: 1.5rem;
+  --space-5: 2.25rem;
+  --space-6: 3.25rem;
+  --space-section: clamp(3.5rem, 2.4rem + 5vw, 6.5rem);
+  --wrap: 72rem;
+  --gutter: clamp(1rem, 0.4rem + 3vw, 2.25rem);
+
+  /* shape */
+  --radius-s: 10px;
+  --radius: 16px;
+  --radius-l: 24px;
+  --border: 2px solid var(--ink);
+  --cut: 5px 5px 0 rgb(27 26 24 / 0.16);
+  --cut-strong: 7px 7px 0 rgb(27 26 24 / 0.28);
+
+  /* motion */
+  --dur-fast: 140ms;
+  --dur: 280ms;
+  --ease-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}

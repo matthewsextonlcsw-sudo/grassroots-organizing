@@ -1677,6 +1677,7 @@ impl PodDb {
         self.add_leader_message_with_zk(None, sender, sender_role, pod_name, body, None, actor_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_leader_message_with_zk(
         &self,
         explicit_id: Option<&str>,
@@ -3610,6 +3611,7 @@ impl PodDb {
     }
 
     /// Check-in supporting client-side sealed `zk_envelope` (required in `POD_ZK_MODE=1` once `org_pk` is initialized).
+    #[allow(clippy::too_many_arguments)]
     pub fn add_checkin_with_zk(
         &self,
         explicit_pid: Option<&str>,
@@ -3824,9 +3826,10 @@ impl PodDb {
                     )
                     .map_err(|e| e.to_string())?;
                 } else {
-                    let safe_handle = if pack.anonymous_mode || pack.youth_mode {
-                        unique_codename(tx)?
-                    } else if row.handle_or_name.trim().is_empty() {
+                    let safe_handle = if pack.anonymous_mode
+                        || pack.youth_mode
+                        || row.handle_or_name.trim().is_empty()
+                    {
                         unique_codename(tx)?
                     } else {
                         row.handle_or_name.trim().to_string()
@@ -3868,6 +3871,7 @@ impl PodDb {
 
     // ---------- Phase 1: Zero-Knowledge Petitions, Write-to-Board, Events, Shifts & .ics ----------
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_petition(
         &self,
         title: &str,
@@ -4109,7 +4113,19 @@ impl PodDb {
     pub fn get_petition_by_slug(&self, slug: &str) -> Result<Option<serde_json::Value>, String> {
         let org_pk = self.zk_org_pk()?;
         let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let row: Option<(String, String, String, String, String, String, u32, i32, String, String)> = c
+        type PetitionSlugRow = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            u32,
+            i32,
+            String,
+            String,
+        );
+        let row: Option<PetitionSlugRow> = c
             .query_row(
                 "SELECT id, slug, title, target_name, target_email, demand_body, goal_signatures, letter_mode, status, created_at
                  FROM petitions WHERE slug = ?1 AND status = 'active'",
@@ -4575,7 +4591,18 @@ impl PodDb {
                  FROM events ORDER BY event_date ASC, created_at DESC",
             )
             .map_err(|e| e.to_string())?;
-        let events: Vec<(String, String, String, String, String, String, String, String, Option<String>)> = e_stmt
+        type EventRow = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+        );
+        let events: Vec<EventRow> = e_stmt
             .query_map([], |r| {
                 Ok((
                     r.get(0)?,
@@ -4693,7 +4720,17 @@ impl PodDb {
     pub fn build_shift_ics(&self, shift_id: &str) -> Result<(String, String), String> {
         let pack = self.active_pack()?;
         let c = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let row: Option<(String, String, String, String, String, String, String, String)> = c
+        type ShiftIcsRow = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        );
+        let row: Option<ShiftIcsRow> = c
             .query_row(
                 "SELECT e.title, e.description, e.event_date, e.neighborhood, e.exact_address, s.label, s.start_time, s.end_time
                  FROM event_shifts s

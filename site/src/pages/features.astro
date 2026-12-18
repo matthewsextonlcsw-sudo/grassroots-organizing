@@ -1,0 +1,312 @@
+---
+import MailButton from '../components/MailButton.astro';
+import PageHead from '../components/PageHead.astro';
+import Base from '../layouts/Base.astro';
+import { getPosts } from '../lib/blog.ts';
+
+const crumbs = [{ name: 'Features', path: '/features/' }];
+
+// link to the checklist only when this build contains it (a launch build leaves out unapproved posts)
+const checklist = (await getPosts()).find((post) => post.id === '501c3-safe-organizing-checklist');
+
+const jumps = [
+  { href: '#walk-maps', label: 'Walk maps' },
+  { href: '#speak-up', label: 'Speak-up timer' },
+  { href: '#follow-up-loops', label: 'Follow-up loops' },
+  { href: '#anonymous-mode', label: 'Anonymous Mode' },
+  { href: '#guardrail', label: 'Nonprofit guardrail' },
+  { href: '#pods', label: 'Pods and rosters' },
+  { href: '#outreach', label: 'Outreach tracking' },
+  { href: '#printables', label: 'Print-ready sheets' },
+  { href: '#helper', label: 'Offline helper' },
+];
+---
+
+<Base
+  title="Walk maps, timer and follow-up loops"
+  description="What Grassroots Organizing does today: arrow walk maps, a speak-up teleprompter, follow-up loops with a 90-day watch, Anonymous Mode, and a nonprofit guardrail."
+  path="/features/"
+  crumbs={crumbs}
+>
+  <PageHead
+    kicker="Features"
+    title="Everything a small group needs to win one local fight"
+    lede="Here's what the app does today, in plain words. Where something is still being built, we say so."
+    crumbs={crumbs}
+  />
+
+  <section class="section--tight">
+    <div class="wrap">
+      <nav aria-label="On this page">
+        <ul class="jumps">
+          {
+            jumps.map((jump) => (
+              <li>
+                <a href={jump.href}>{jump.label}</a>
+              </li>
+            ))
+          }
+        </ul>
+      </nav>
+    </div>
+  </section>
+
+  <section class="section--tight">
+    <div class="wrap features">
+      <article class="card card--mustard wide" id="walk-maps">
+        <span class="sticker sticker--teal">In the field</span>
+        <h2>Arrow walk maps</h2>
+        <p class="lede">
+          Drop your stops on a street map. One tap puts them in the shortest walking order and estimates the time.
+        </p>
+        <div class="split">
+          <ul class="checks">
+            <li>Shortest-walk ordering, with compass arrows between stops</li>
+            <li>Mark each door With Us, On the Fence, or Hard No as you go</li>
+            <li>Staging spots with hours, supplies and a captain</li>
+            <li>Live field notes for the next team</li>
+            <li>A print-ready walk sheet for clipboards</li>
+          </ul>
+          <p class="note">
+            Street routing uses a free public routing service today. That's fine for trying it out with your group. Paid
+            hosting will get its own routing first.
+          </p>
+        </div>
+      </article>
+
+      <article class="card" id="speak-up">
+        <span class="sticker">At the mic</span>
+        <h2>Speak-up teleprompter</h2>
+        <p>
+          Every board has its own time limit. Build your comment in three parts, load it into the teleprompter, and
+          practice against the real limit.
+        </p>
+        <ul class="checks">
+          <li>A three-part script builder: who you are, what you saw, what you're asking for</li>
+          <li>A timer set to that board's speaking limit</li>
+          <li>A count of every testimony your group has given</li>
+        </ul>
+        <p><a href="/tools/speech-timer/">Try the free public comment timer</a></p>
+      </article>
+
+      <article class="card card--teal" id="follow-up-loops">
+        <span class="sticker sticker--paper">After the vote</span>
+        <h2>Follow-up loops</h2>
+        <p>
+          Every action is a loop. You can't close one until you write down what you asked, what they said, what you
+          learned, and who checks next.
+        </p>
+        <ul class="checks">
+          <li>An official vote starts a 90-day Enforcement Watch on its own</li>
+          <li>Five evidence stages, from rehearsal to "enforced in real life"</li>
+          <li>A 24-hour alert for when a vote gets rushed onto an agenda</li>
+        </ul>
+      </article>
+
+      <article class="card card--green wide" id="anonymous-mode">
+        <span class="sticker">Tested</span>
+        <h2>Anonymous Mode</h2>
+        <p class="lede">
+          Turn it on for the whole group. The app stops taking phone numbers and emails, and everyone gets a codename.
+        </p>
+        <div class="split">
+          <ul class="checks">
+            <li>Phone numbers and emails are refused, so none are stored</li>
+            <li>Everyone gets a random codename like Oak-482, even if they type a name</li>
+            <li>Leaders can add private nicknames that stay in their own browser</li>
+            <li>Outer rings never receive anyone's contact details</li>
+          </ul>
+          <p class="note">
+            Heads up: switching it on swaps every saved name for a codename and wipes saved contact details. There's no
+            undo.
+          </p>
+        </div>
+      </article>
+
+      <article class="card" id="guardrail">
+        <span class="sticker sticker--teal">Tested</span>
+        <h2>A guardrail for nonprofits</h2>
+        <p>
+          Each group's setup says what kind of group it is: a <span class="nowrap">501(c)(3)</span> charity, a
+          <span class="nowrap">501(c)(4)</span> advocacy group, a coalition, or a local club. For a charity, the app
+          refuses any campaign aimed at a candidate or a party. It also turns away campaign wording like "vote for" and
+          "endorse."
+        </p>
+        <p class="note">
+          It catches the obvious cases. It can't judge everything a group says or does.
+          {checklist && <a href={checklist.path}>Keep the 501(c)(3) checklist handy.</a>}
+        </p>
+        <p>The app is nonpartisan by design. It works the same for a PTA as for a creek cleanup crew.</p>
+      </article>
+
+      <article class="card card--mustard" id="pods">
+        <span class="sticker sticker--paper">Organize</span>
+        <h2>Pods, leads and rosters</h2>
+        <p>Split the work into small pods, each with a lead. An org dashboard shows every pod at a glance.</p>
+        <ul class="checks">
+          <li>A four-ring chart: public, vouched, core, steward</li>
+          <li>A leaders-only huddle for the inner rings</li>
+          <li>A ten-second workload check-in with a rest switch</li>
+        </ul>
+        <p class="note">
+          Each person's ring comes from a signed-in session on the server. A test checks that a made-up ring number
+          from the browser is ignored.
+        </p>
+      </article>
+
+      <article class="card card--teal" id="outreach">
+        <span class="sticker">Grow</span>
+        <h2>Outreach you can measure</h2>
+        <ul class="checks">
+          <li>See which flyer or channel brings people in</li>
+          <li>A "bring three neighbors" link to pass along</li>
+          <li>Try two pitches and see which one lands</li>
+          <li>Ready-to-copy text and social posts</li>
+          <li>Check-in with ride offers and ride requests</li>
+        </ul>
+      </article>
+
+      <article class="card" id="printables">
+        <span class="sticker sticker--teal">On paper</span>
+        <h2>Print-ready sheets</h2>
+        <p>Not everyone lives on a phone. Every sheet saves as a PDF from your browser.</p>
+        <ul class="checks">
+          <li>One-page Action Sheet</li>
+          <li>Large-print bilingual flyer with a QR code</li>
+          <li>Walk-map sheet</li>
+          <li>Impact report that counts only what people actually logged</li>
+        </ul>
+        <p><a href="/tools/action-sheet/">Fill in a free Action Sheet</a></p>
+      </article>
+
+      <article class="card card--mustard" id="helper">
+        <span class="sticker sticker--paper">Off by default</span>
+        <h2>Optional offline helper</h2>
+        <p>
+          A small built-in coach can time a draft, tighten an ask, or suggest a plain-language flyer line. It starts
+          switched off.
+        </p>
+        <ul class="checks">
+          <li>Phone numbers and emails are stripped before it reads anything</li>
+          <li>You can connect a model running on your own machine</li>
+          <li>Nothing goes to a cloud AI</li>
+        </ul>
+      </article>
+
+      <article class="card" id="safety">
+        <span class="sticker">Heads up</span>
+        <h2>Weather and safety links</h2>
+        <p>
+          See live National Weather Service alerts for your area before a walk, and keep quick links to your local 511
+          traffic and emergency management pages.
+        </p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section--tight">
+    <div class="wrap">
+      <div class="not-yet stack">
+        <h2>What isn't built yet</h2>
+        <p class="measure">
+          Managed hosting, a public download and our own map routing are all still in progress. We keep the full
+          list, and update it as things ship.
+        </p>
+        <p><a href="/privacy-first/#not-built-yet">Read the honest list</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section--tight">
+    <div class="wrap">
+      <div class="card card--teal closing">
+        <h2>See it on your own issue</h2>
+        <p class="lede">Tell us what your group is working on and we'll walk you through it.</p>
+        <div class="btn-row">
+          <MailButton draft="pilot" label="Book a pilot demo" />
+          <a class="btn btn--paper" href="/pricing/">See pricing</a>
+        </div>
+        <p>Weighing other tools? <a href="/compare/">See how ours compares, with sources</a>.</p>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .jumps {
+    list-style: none;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .jumps li {
+    margin: 0;
+  }
+
+  .jumps a {
+    display: inline-block;
+    font: 500 var(--step--1) / 1.2 var(--font-display);
+    color: var(--ink);
+    text-decoration: none;
+    border: 1.5px solid var(--ink);
+    border-radius: 999px;
+    padding: 0.45em 0.9em;
+    background: var(--card);
+  }
+
+  .jumps a:hover {
+    background: var(--mustard);
+  }
+
+  .features {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+    align-items: start;
+  }
+
+  .features .card {
+    display: grid;
+    gap: var(--space-3);
+    justify-items: start;
+    scroll-margin-top: 6rem;
+  }
+
+  .features .wide {
+    grid-column: 1 / -1;
+  }
+
+  .features h2 {
+    font-size: var(--step-2);
+  }
+
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    gap: var(--space-4);
+    align-items: start;
+    width: 100%;
+  }
+
+  .card .note {
+    background: var(--card);
+    font-size: var(--step--1);
+  }
+
+  .closing {
+    display: grid;
+    gap: var(--space-3);
+    justify-items: start;
+    padding: clamp(1.5rem, 1rem + 3vw, 3rem);
+    border-radius: var(--radius-l);
+  }
+
+  @media (max-width: 820px) {
+    .features,
+    .split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

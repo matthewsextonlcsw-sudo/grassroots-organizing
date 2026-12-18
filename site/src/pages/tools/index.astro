@@ -1,0 +1,83 @@
+---
+import PageHead from '../../components/PageHead.astro';
+import Base from '../../layouts/Base.astro';
+
+const crumbs = [{ name: 'Free tools', path: '/tools/' }];
+---
+
+<Base
+  title="Free organizing tools, no sign-up"
+  description="Two free tools for local organizers: a public comment timer and a one-page Action Sheet. No sign-up. They run in your browser and send nothing anywhere."
+  path="/tools/"
+  crumbs={crumbs}
+>
+  <PageHead
+    kicker="Free tools"
+    title="Free tools. No sign-up. Nothing sent anywhere."
+    lede="Use them tonight. They run in your browser, and what you type stays on your device."
+    crumbs={crumbs}
+  />
+
+  <section class="section">
+    <div class="wrap stack-l">
+      <div class="grid cols-2 tools">
+        <article class="card card--mustard">
+          <span class="sticker sticker--paper">3:00</span>
+          <h2>Public comment timer</h2>
+          <p>
+            Write your comment in three parts, see if it fits a one, two, three or five minute limit, and practice
+            against a countdown that changes color when it's time to wrap up.
+          </p>
+          <a class="btn" href="/tools/speech-timer/">Open the timer</a>
+        </article>
+
+        <article class="card card--teal">
+          <span class="sticker">1 page</span>
+          <h2>Action Sheet</h2>
+          <p>
+            One page that names the change you want, who decides, your one shared ask, and who follows up. Fill it in
+            and print it or save it as a PDF.
+          </p>
+          <a class="btn" href="/tools/action-sheet/">Fill in a sheet</a>
+        </article>
+      </div>
+
+      <div class="note measure">
+        <p><strong>Next up:</strong> we're working on a free walk-sheet maker for door-to-door routes.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section--tight">
+    <div class="wrap">
+      <div class="card stack">
+        <h2>Need more than a timer and a sheet?</h2>
+        <p class="measure">
+          The full app adds walk maps, pods and rosters, follow-up loops, and an Anonymous Mode that stores no phone
+          numbers or emails.
+        </p>
+        <div class="btn-row">
+          <a class="btn" href="/features/">See the features</a>
+          <a class="btn btn--paper" href="/pilot/">Book a pilot demo</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .tools .card {
+    display: grid;
+    gap: var(--space-3);
+    justify-items: start;
+    align-content: start;
+  }
+
+  .tools h2 {
+    font-size: var(--step-2);
+  }
+
+  .tools .sticker {
+    font-size: 1rem;
+  }
+</style>

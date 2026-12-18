@@ -1,0 +1,232 @@
+---
+import { GUIDE_ID, getPosts } from '../lib/blog.ts';
+import { mailtoFor } from '../lib/mailto.ts';
+import { grassBlades } from '../lib/prng.ts';
+import { BADGES, SITE } from '../lib/site.ts';
+import Logo from './Logo.astro';
+
+const year = new Date().getFullYear();
+// only link to posts this build actually contains
+const posts = await getPosts();
+const guide = posts.find((post) => post.id === GUIDE_ID);
+const blades = grassBlades({ from: 0, to: 1440, base: 22, floor: 40, step: 10, minHeight: 6, maxHeight: 20, seed: 29 });
+---
+
+<footer class="site-foot">
+  <svg class="foot-grass" viewBox="0 0 1440 40" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+    <path d={blades}></path>
+  </svg>
+
+  <div class="foot-body">
+    <svg class="foot-roots" viewBox="0 0 1200 120" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+      <path d="M-20,34 C120,90 260,18 420,52 S700,96 860,44 S1080,20 1220,70"></path>
+      <path d="M420,52 C430,30 410,16 420,0"></path>
+      <path d="M860,44 C852,26 868,12 860,0"></path>
+    </svg>
+
+    <div class="wrap foot-grid">
+      <div class="foot-brand">
+        <a class="foot-logo" href="/">
+          <Logo size={38} />
+          <span>Grassroots Organizing</span>
+        </a>
+        <p>Tools for neighbors who want real change. Open to any lawful community group. We don't back candidates or parties.</p>
+        <ul class="badges foot-badges">
+          {BADGES.map((badge) => <li>{badge}</li>)}
+        </ul>
+      </div>
+
+      <nav aria-label="Product">
+        <h2>Product</h2>
+        <ul>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/pricing/">Pricing</a></li>
+          <li><a href="/compare/">Compare tools</a></li>
+          <li><a href="/pilot/">Book a pilot demo</a></li>
+          <li><a href="/privacy-first/">How your data is handled</a></li>
+        </ul>
+      </nav>
+
+      <nav aria-label="Free tools">
+        <h2>Free tools</h2>
+        <ul>
+          <li><a href="/tools/speech-timer/">Public comment timer</a></li>
+          <li><a href="/tools/action-sheet/">One-page Action Sheet</a></li>
+          <li><a href="/tools/">All free tools</a></li>
+        </ul>
+      </nav>
+
+      {
+        posts.length > 0 && (
+          <nav aria-label="Read">
+            <h2>Read</h2>
+            <ul>
+              <li>
+                <a href="/blog/">Blog</a>
+              </li>
+              {guide && (
+                <li>
+                  <a href={guide.path}>What is grassroots organizing?</a>
+                </li>
+              )}
+              <li>
+                <a href="/feed.xml">RSS feed</a>
+              </li>
+            </ul>
+          </nav>
+        )
+      }
+
+      <nav aria-label="About">
+        <h2>About</h2>
+        <ul>
+          <li><a href="/about/">Who's behind this</a></li>
+          <li><a href="/privacy/">Site privacy</a></li>
+          <li><a href={mailtoFor('hello')}>{SITE.email}</a></li>
+        </ul>
+      </nav>
+    </div>
+
+    <div class="wrap foot-fine">
+      <p>
+        © {year}
+        <a href={SITE.publisherUrl}>{SITE.publisher}</a>. No ads. No trackers. No selling your data.
+      </p>
+    </div>
+  </div>
+</footer>
+
+<style>
+  .site-foot {
+    margin-top: var(--space-section);
+  }
+
+  .foot-grass {
+    display: block;
+    width: 100%;
+    height: 2.2rem;
+    margin-bottom: -1px;
+  }
+
+  .foot-grass path {
+    fill: var(--lawn);
+    stroke: var(--ink);
+    stroke-width: 2;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .foot-body {
+    background: var(--soil);
+    color: var(--paper);
+    border-top: var(--border);
+    position: relative;
+    padding-block: var(--space-6) var(--space-4);
+    overflow: hidden;
+  }
+
+  .foot-roots {
+    position: absolute;
+    inset: 0 0 auto 0;
+    width: 100%;
+    height: 7rem;
+    pointer-events: none;
+  }
+
+  .foot-roots path {
+    fill: none;
+    stroke: var(--root);
+    stroke-width: 4;
+    stroke-linecap: round;
+    opacity: 0.5;
+    vector-effect: non-scaling-stroke;
+  }
+
+  /* the brand block is two columns wide; each list is one. The Read list is left out when there are no posts. */
+  .foot-grid {
+    position: relative;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: var(--space-5);
+  }
+
+  .foot-brand {
+    grid-column: span 2;
+  }
+
+  .foot-logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    font: 600 1.3rem / 1 var(--font-display);
+    color: var(--paper);
+    text-decoration: none;
+  }
+
+  .foot-brand p {
+    margin-top: var(--space-3);
+    max-width: 34ch;
+    color: #e9dfd2;
+  }
+
+  .foot-badges {
+    margin-top: var(--space-4);
+  }
+
+  .foot-badges li {
+    background: transparent;
+    border-color: #8f7f6f;
+    color: #f1e9dd;
+  }
+
+  .site-foot h2 {
+    font-size: 1rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--root);
+    margin-bottom: var(--space-3);
+  }
+
+  .site-foot nav ul {
+    list-style: none;
+    padding: 0;
+  }
+
+  .site-foot a {
+    color: var(--paper);
+    text-underline-offset: 4px;
+    text-decoration-thickness: 1px;
+  }
+
+  .site-foot a:hover {
+    background: var(--mustard);
+    color: var(--ink);
+  }
+
+  .foot-fine {
+    position: relative;
+    margin-top: var(--space-5);
+    padding-top: var(--space-3);
+    border-top: 1px solid #6a5648;
+    font-size: var(--step--1);
+    color: #e9dfd2;
+  }
+
+  @media (max-width: 1000px) {
+    .foot-grid {
+      grid-auto-flow: row;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .foot-brand {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .foot-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

@@ -1,0 +1,15 @@
+---
+import { type DraftKey, mailtoFor } from '../lib/mailto.ts';
+
+interface Props {
+  draft: DraftKey;
+  label: string;
+  variant?: 'brick' | 'paper' | 'gold';
+  small?: boolean;
+}
+
+const { draft, label, variant = 'brick', small = false } = Astro.props;
+const classes = ['btn', variant !== 'brick' ? `btn--${variant}` : '', small ? 'btn--small' : ''].filter(Boolean).join(' ');
+---
+
+<a class={classes} href={mailtoFor(draft)}>{label}</a>

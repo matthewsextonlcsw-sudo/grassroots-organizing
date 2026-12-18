@@ -1,0 +1,195 @@
+---
+import CompareTable from '../../components/compare/CompareTable.astro';
+import MailButton from '../../components/MailButton.astro';
+import PageHead from '../../components/PageHead.astro';
+import { COMPARE_CHECKED, COMPARE_SOURCES, OTHER_TOOLS, OURS } from '../../data/compare.ts';
+import Base from '../../layouts/Base.astro';
+import { longDate } from '../../lib/posts.ts';
+import { webPageSchema } from '../../lib/schema.ts';
+
+const title = 'Organizing tools compared, with sources';
+const description = 'Action Network, NationBuilder, Mobilize, Facebook Groups and Signal next to Grassroots Organizing. Every fact is sourced, dated and fair.';
+const crumbs = [{ name: 'Compare', path: '/compare/' }];
+const checked = longDate(new Date(`${COMPARE_CHECKED}T00:00:00Z`));
+const schema = [webPageSchema({ title, description, path: '/compare/', checked: COMPARE_CHECKED })];
+const columns = [OURS, ...OTHER_TOOLS];
+---
+
+<Base title={title} description={description} path="/compare/" crumbs={crumbs} schema={schema}>
+  <PageHead
+    kicker="Compare"
+    title="Organizing tools, compared honestly"
+    lede="Five tools people ask about, next to ours. Every fact about another tool comes from that tool's own site."
+    crumbs={crumbs}
+  />
+
+  <section class="section--tight">
+    <div class="wrap stack-l">
+      <p class="answer" data-answer>
+        There is no single best organizing tool. Action Network and NationBuilder are built for big lists and
+        fundraising. Mobilize fills events. Facebook Groups reach people where they already are. Signal keeps a chat
+        private. Grassroots Organizing is for a small team's field work, on your own machine. You may well end up using
+        two.
+      </p>
+      <p class="small muted">
+        Checked on <time datetime={COMPARE_CHECKED}>{checked}</time>. Prices and features change, so follow the source link
+        before you decide.
+      </p>
+    </div>
+  </section>
+
+  <section class="section--tight">
+    <div class="wrap">
+      <CompareTable columns={columns} wide caption="Six organizing tools compared on price, where data lives, what members hand over, field tools, outreach and size" />
+    </div>
+  </section>
+
+  <section class="section band band--teal">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <span class="kicker">The fair part</span>
+        <h2>When the other tool is the better pick</h2>
+        <p class="lede">We'd rather you pick the right tool than pick ours for the wrong job.</p>
+      </div>
+      <ul class="picks">
+        {
+          OTHER_TOOLS.map((tool) => (
+            <li>
+              <article class="card">
+                <h3>{tool.name}</h3>
+                <p class="when">Pick it when:</p>
+                <ul class="checks">
+                  {tool.betterWhen.slice(0, 2).map((reason) => (
+                    <li>{reason}</li>
+                  ))}
+                </ul>
+                <p>
+                  <a href={`/compare/${tool.id}/`}>
+                    {tool.name} next to ours<span class="visually-hidden">, in full</span>
+                  </a>
+                </p>
+              </article>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="wrap grid cols-2 how">
+      <div class="stack">
+        <h2>How we checked</h2>
+        <ul class="checks measure">
+          <li>Every fact about another tool comes from that tool's own website, opened and read on {checked}.</li>
+          <li>Where a site doesn't say something, the table says so instead of guessing.</li>
+          <li>No star ratings and no scores. There are none we could stand behind.</li>
+          <li>No affiliate links. Nobody paid to be on this page.</li>
+          <li>Each tool's own page says when that tool is the better pick.</li>
+        </ul>
+        <p class="measure">
+          Spot something out of date? <a href="/about/">Tell us</a> and we'll check it again.
+        </p>
+      </div>
+      <div class="stack">
+        <h2>Sources</h2>
+        <ol class="source-list">
+          {
+            Object.values(COMPARE_SOURCES).map((source) => (
+              <li>
+                <a href={source.url}>{source.label}</a>
+              </li>
+            ))
+          }
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="section--tight">
+    <div class="wrap">
+      <div class="card closing">
+        <h2>Not sure which fits?</h2>
+        <p class="lede">Tell us what your group is working on. If another tool is the better fit, we'll say so.</p>
+        <div class="btn-row">
+          <MailButton draft="pilot" label="Book a pilot demo" />
+          <a class="btn btn--paper" href="/features/">See what ours does</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<style>
+  /* five cards: three across the top, two wider ones underneath */
+  .picks {
+    list-style: none;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+
+  .picks > li {
+    margin: 0;
+    display: grid;
+    grid-column: span 2;
+  }
+
+  .picks > li:nth-child(n + 4) {
+    grid-column: span 3;
+  }
+
+  .picks .card {
+    display: grid;
+    gap: var(--space-2);
+    align-content: start;
+  }
+
+  .when {
+    font: 600 var(--step--1) / 1.2 var(--font-display);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+
+  .source-list {
+    font-size: var(--step--1);
+    overflow-wrap: anywhere;
+  }
+
+  .how {
+    gap: var(--space-6);
+    align-items: start;
+  }
+
+  .closing {
+    display: grid;
+    gap: var(--space-3);
+    justify-items: start;
+    padding: clamp(1.5rem, 1rem + 3vw, 3rem);
+    border-radius: var(--radius-l);
+    background: var(--mustard-soft);
+  }
+
+  @media (max-width: 900px) {
+    .picks {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .picks > li,
+    .picks > li:nth-child(n + 4) {
+      grid-column: span 1;
+    }
+
+    .picks > li:last-child {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 600px) {
+    .picks {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

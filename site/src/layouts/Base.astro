@@ -1,0 +1,83 @@
+---
+import { Font } from 'astro:assets';
+import '../styles/tokens.css';
+import '../styles/global.css';
+import Footer from '../components/Footer.astro';
+import Header from '../components/Header.astro';
+import { SITE, absoluteUrl } from '../lib/site.ts';
+
+interface Crumb {
+  name: string;
+  path: string;
+}
+
+interface Props {
+  /** Page title. The site name is added for every page except the home page. */
+  title: string;
+  description: string;
+  /** Site path with leading and trailing slash, for example "/pricing/". */
+  path: string;
+  /** Extra structured data blocks for this page. */
+  schema?: Array<Record<string, unknown>>;
+  crumbs?: Crumb[];
+  noindex?: boolean;
+  /** Use the title exactly as given, with no site name added. Blog posts do this: their titles are already long. */
+  bareTitle?: boolean;
+  /** "article" for blog posts. Everything else is a plain "website" page. */
+  ogType?: 'website' | 'article';
+}
+
+const { title, description, path, schema = [], crumbs = [], noindex = false, bareTitle = false, ogType = 'website' } = Astro.props;
+const canonical = absoluteUrl(path);
+const fullTitle = path === '/' || bareTitle ? title : `${title} | ${SITE.name}`;
+
+const breadcrumb =
+  crumbs.length > 0
+    ? {
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [{ name: 'Home', path: '/' }, ...crumbs].map((crumb, index) => ({
+          '@type': 'ListItem',
+          position: index + 1,
+          name: crumb.name,
+          item: absoluteUrl(crumb.path),
+        })),
+      }
+    : null;
+
+const blocks = breadcrumb ? [...schema, breadcrumb] : schema;
+// "<" is escaped so a stray tag in page text can never close the script block early.
+const serialize = (block: Record<string, unknown>): string => JSON.stringify(block).replace(/</g, '\\u003c');
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    {noindex && <meta name="robots" content="noindex" />}
+    <meta property="og:type" content={ogType} />
+    <meta property="og:site_name" content={SITE.name} />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta name="twitter:card" content="summary" />
+    <meta name="theme-color" content="#b83a24" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <link rel="alternate" type="application/rss+xml" title={`${SITE.name} blog`} href="/feed.xml" />
+    <Font cssVariable="--font-display" preload />
+    {blocks.map((block) => <script type="application/ld+json" set:html={serialize(block)} />)}
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <Header path={path} />
+    <main id="main">
+      <slot />
+    </main>
+    <Footer />
+  </body>
+</html>

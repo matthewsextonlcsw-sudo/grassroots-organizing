@@ -1,0 +1,167 @@
+---
+import PageHead from '../../components/PageHead.astro';
+import Base from '../../layouts/Base.astro';
+import { GUIDE_ID, getPosts } from '../../lib/blog.ts';
+import { isoDate, longDate } from '../../lib/posts.ts';
+import { SITE, absoluteUrl } from '../../lib/site.ts';
+
+const posts = await getPosts();
+const guide = posts.find((post) => post.id === GUIDE_ID);
+const rest = posts.filter((post) => post.id !== GUIDE_ID);
+
+const crumbs = [{ name: 'Blog', path: '/blog/' }];
+
+const schema = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'Blog',
+    name: `${SITE.name} blog`,
+    url: absoluteUrl('/blog/'),
+    inLanguage: 'en',
+    publisher: { '@type': 'Organization', name: SITE.publisher, url: SITE.publisherUrl },
+  },
+];
+---
+
+<Base
+  title="Blog: field notes for local organizers"
+  description="Plain how-to guides for local organizers: public comment, zoning hearings, nonprofit rules, and keeping your neighbors' details private. Every claim is sourced."
+  path="/blog/"
+  crumbs={crumbs}
+  schema={schema}
+  noindex={posts.length === 0}
+>
+  <PageHead
+    kicker="Blog"
+    title="Field notes for people who show up"
+    lede="Short, plain guides for winning one local thing at a time. Every claim links to where it came from."
+    crumbs={crumbs}
+  />
+
+  <section class="section">
+    <div class="wrap stack-l">
+      {
+        guide && (
+          <article class="card card--mustard guide">
+            <span class="sticker sticker--teal">Start here</span>
+            <h2>
+              <a href={guide.path}>{guide.entry.data.title}</a>
+            </h2>
+            <p class="lede">{guide.entry.data.description}</p>
+            <p>
+              <a class="btn" href={guide.path}>
+                Read the guide
+              </a>
+            </p>
+          </article>
+        )
+      }
+
+      {
+        rest.length > 0 && (
+          <ul class="posts">
+            {rest.map((post) => (
+              <li>
+                <article class="card post-card">
+                  <span class="kicker">{post.entry.data.kicker}</span>
+                  <h2>
+                    <a href={post.path}>{post.entry.data.title}</a>
+                  </h2>
+                  <p>{post.entry.data.description}</p>
+                  <p class="small muted">
+                    {post.entry.data.approved ? (
+                      <time datetime={isoDate(post.pubDate)}>{longDate(post.pubDate)}</time>
+                    ) : (
+                      <span class="draft-tag">Draft, waiting for approval</span>
+                    )}
+                  </p>
+                </article>
+              </li>
+            ))}
+          </ul>
+        )
+      }
+
+      {posts.length === 0 && <p class="lede">The first posts are on their way.</p>}
+
+      <p class="small muted">
+        Written by <a href="/about/">{SITE.author}</a>, {SITE.authorTitle}. Follow along with the <a href="/feed.xml">RSS feed</a>.
+      </p>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .guide {
+    display: grid;
+    gap: var(--space-3);
+    justify-items: start;
+    padding: clamp(1.5rem, 1rem + 3vw, 3rem);
+    border-radius: var(--radius-l);
+  }
+
+  .guide h2 {
+    font-size: var(--step-3);
+    max-width: 22ch;
+  }
+
+  .guide h2 a,
+  .post-card h2 a {
+    color: var(--ink);
+    text-decoration-thickness: 3px;
+    text-decoration-color: var(--brick);
+  }
+
+  .posts {
+    list-style: none;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+
+  .posts li {
+    margin: 0;
+    display: grid;
+  }
+
+  .post-card {
+    display: grid;
+    gap: var(--space-2);
+    align-content: start;
+  }
+
+  .post-card .kicker {
+    margin-bottom: 0;
+  }
+
+  .post-card h2 {
+    font-size: var(--step-1);
+    line-height: 1.2;
+  }
+
+  .draft-tag {
+    color: var(--brick-deep);
+    font-weight: 600;
+  }
+
+  /* the grid is not a row of matching boxes: every third card leans a little, like notes pinned to a board */
+  .posts li:nth-child(3n + 1) .post-card {
+    transform: rotate(-0.5deg);
+  }
+
+  .posts li:nth-child(3n) .post-card {
+    transform: rotate(0.5deg);
+    background: var(--teal-soft);
+  }
+
+  @media (max-width: 760px) {
+    .posts {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .posts li .post-card {
+      transform: none;
+    }
+  }
+</style>

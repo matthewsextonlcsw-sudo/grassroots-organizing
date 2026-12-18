@@ -1,0 +1,107 @@
+---
+import CopyEmail from '../components/CopyEmail.astro';
+import DraftNote from '../components/DraftNote.astro';
+import MailButton from '../components/MailButton.astro';
+import PageHead from '../components/PageHead.astro';
+import Base from '../layouts/Base.astro';
+import { SITE, absoluteUrl } from '../lib/site.ts';
+
+const crumbs = [{ name: 'About', path: '/about/' }];
+
+const schema = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'AboutPage',
+    name: `About ${SITE.name}`,
+    url: absoluteUrl('/about/'),
+    mainEntity: { '@type': 'Organization', name: SITE.publisher, url: SITE.publisherUrl, email: SITE.email },
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'Person',
+    name: SITE.author,
+    jobTitle: SITE.authorTitle,
+    worksFor: { '@type': 'Organization', name: SITE.publisher, url: SITE.publisherUrl },
+  },
+];
+---
+
+<Base
+  title="About: who's behind it"
+  description="Grassroots Organizing is published by Mental Wealth Solutions. It's nonpartisan and open to any lawful community group."
+  path="/about/"
+  schema={schema}
+  crumbs={crumbs}
+>
+  <PageHead
+    kicker="About"
+    title="Built for the people who show up"
+    lede="A small toolkit for neighbors who want one real thing to change, and want to keep each other safe while they work on it."
+    crumbs={crumbs}
+  />
+
+  <section class="section">
+    <div class="wrap about">
+      <div class="stack-l">
+        <div class="stack">
+          <h2>Who's behind it</h2>
+          <p class="measure">
+            {SITE.name} is published by <a href={SITE.publisherUrl}>{SITE.publisher}</a>. The writing on this site is
+            by {SITE.author}, {SITE.authorTitle}.
+          </p>
+          <DraftNote>
+            Matthew: this is where your own story goes. Why a social worker built an organizing tool, in your words. I
+            didn't want to invent it. Two or three short paragraphs is plenty.
+          </DraftNote>
+        </div>
+
+        <div class="stack">
+          <h2>Where we stand</h2>
+          <ul class="checks measure">
+            <li>
+              <strong>Nonpartisan.</strong> It's a tool, not a side. We don't back candidates or parties.
+            </li>
+            <li>
+              <strong>Open to any lawful group.</strong> Environmental groups, PTAs, tenant groups, youth civic labs,
+              local clubs.
+            </li>
+            <li>
+              <strong>No ads and no data selling.</strong> Your members are not the product.
+            </li>
+            <li>
+              <strong>Honest about what's built.</strong> If something isn't finished, we say so on the
+              <a href="/privacy-first/#not-built-yet">honest list</a>.
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <aside class="card card--mustard stack contact">
+        <span class="sticker sticker--teal">Say hello</span>
+        <h2>Get in touch</h2>
+        <p>Questions, ideas, or a local fight you want to talk through.</p>
+        <MailButton draft="hello" label="Email us" />
+        <CopyEmail />
+      </aside>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .about {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: var(--space-5);
+    align-items: start;
+  }
+
+  .contact {
+    justify-items: start;
+  }
+
+  @media (max-width: 860px) {
+    .about {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

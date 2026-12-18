@@ -1,0 +1,14 @@
+# dependencies and build output
+node_modules/
+dist/
+.astro/
+.vercel/
+
+# local reports and scratch
+reports/
+*.log
+.DS_Store
+
+# never commit secrets
+.env
+.env.*

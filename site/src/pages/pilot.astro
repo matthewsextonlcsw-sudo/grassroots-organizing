@@ -1,0 +1,137 @@
+---
+import CopyEmail from '../components/CopyEmail.astro';
+import DraftNote from '../components/DraftNote.astro';
+import MailButton from '../components/MailButton.astro';
+import PageHead from '../components/PageHead.astro';
+import Base from '../layouts/Base.astro';
+
+const crumbs = [{ name: 'Book a pilot demo', path: '/pilot/' }];
+---
+
+<Base
+  title="Book a pilot demo"
+  description="Tell us what your group is working on and we'll show you how Grassroots Organizing fits it. Founding pilots are opening now."
+  path="/pilot/"
+  crumbs={crumbs}
+>
+  <PageHead
+    kicker="Founding pilot"
+    title="Show us the fight. We'll show you the tools."
+    lede="A pilot demo is a conversation, not a sales pitch. Bring a real local issue and we'll walk through it together."
+    crumbs={crumbs}
+  />
+
+  <section class="section">
+    <div class="wrap pilot">
+      <div class="stack-l">
+        <div class="stack">
+          <h2>How it works</h2>
+          <ol class="how">
+            <li>
+              <strong>Send a few lines.</strong> The button opens an email that's already started. Fill in the blanks
+              and hit send.
+            </li>
+            <li>
+              <strong>We write back.</strong> You'll hear from a person, and we'll find a time to talk.
+            </li>
+            <li>
+              <strong>We walk through your issue.</strong> You'll see the walk maps, the timer and the follow-up loops
+              on the thing you're actually working on.
+            </li>
+          </ol>
+        </div>
+
+        <div class="card card--mustard stack">
+          <h3>What to put in the email</h3>
+          <ul class="checks">
+            <li>Your group's name, town and state</li>
+            <li>What you're working on</li>
+            <li>About how many people are involved</li>
+            <li>A couple of times that work for a call</li>
+          </ul>
+          <p class="small">Please leave out private details about your members. We don't need them.</p>
+        </div>
+
+        <DraftNote>
+          Matthew: I kept this page to things I could stand behind. Please confirm how a pilot really runs (who replies,
+          how long the call is, whether it costs anything) and I'll make it specific.
+        </DraftNote>
+      </div>
+
+      <aside class="card card--teal ask stack">
+        <span class="sticker">Start here</span>
+        <h2>Ask for a pilot demo</h2>
+        <p>It goes straight to a real inbox. Nothing is stored on this site.</p>
+        <MailButton draft="pilot" label="Email us about a pilot" />
+        <CopyEmail />
+        <hr />
+        <p class="small">Not ready to talk? The free tools need no sign-up.</p>
+        <a class="btn btn--paper btn--small" href="/tools/">Try the free tools</a>
+      </aside>
+    </div>
+  </section>
+</Base>
+
+<style>
+  .pilot {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: var(--space-5);
+    align-items: start;
+  }
+
+  .how {
+    display: grid;
+    gap: var(--space-3);
+    counter-reset: how;
+    list-style: none;
+    padding: 0;
+    max-width: var(--measure);
+  }
+
+  .how li {
+    counter-increment: how;
+    position: relative;
+    padding-left: 3.4rem;
+    min-height: 2.6rem;
+    margin: 0;
+  }
+
+  .how li::before {
+    content: counter(how);
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 2.5rem;
+    height: 2.5rem;
+    display: grid;
+    place-items: center;
+    border: var(--border);
+    border-radius: 50%;
+    background: var(--mustard);
+    font: 600 1.15rem / 1 var(--font-display);
+  }
+
+  .ask {
+    position: sticky;
+    top: 5.5rem;
+    justify-items: start;
+  }
+
+  .ask hr {
+    width: 100%;
+    border: 0;
+    border-top: 2px dashed var(--ink);
+    margin-block: var(--space-2);
+  }
+
+  @media (max-width: 860px) {
+    .pilot {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ask {
+      position: static;
+    }
+  }
+</style>

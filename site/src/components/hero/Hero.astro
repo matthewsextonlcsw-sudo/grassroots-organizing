@@ -1,0 +1,44 @@
+---
+import Badges from '../Badges.astro';
+import HeroScene from './HeroScene.astro';
+---
+
+<section class="hero" aria-labelledby="hero-title">
+  <div class="hero-frame">
+    <div class="hero-stagebox">
+    <div class="hero-card">
+      <p class="kicker">Privacy-first · Local-first · Any lawful group</p>
+      <h1 id="hero-title">Grassroots organizing tools that keep your people safe.</h1>
+      <p class="hero-sub">
+        Walk maps, a three-minute testimony timer, and follow-up loops for neighbors who want real change. Runs on your
+        own machine. No ads. No data selling.
+      </p>
+      <div class="btn-row">
+        <a class="btn" href="/tools/action-sheet/">Try the free Action Sheet</a>
+        <a class="btn btn--paper" href="/pilot/">Book a pilot demo</a>
+      </div>
+    </div>
+
+    <div class="hero-scene">
+      <div class="hero-tilt">
+        <HeroScene />
+      </div>
+    </div>
+
+    <div class="hero-controls">
+      <button type="button" id="hero-toggle" hidden>Pause</button>
+      <button type="button" id="hero-replay" hidden>Replay</button>
+    </div>
+    </div>
+  </div>
+
+  <div class="hero-badges">
+    <div class="wrap">
+      <Badges />
+    </div>
+  </div>
+</section>
+
+<script>
+  import './hero.ts';
+</script>

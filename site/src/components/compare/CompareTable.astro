@@ -1,0 +1,321 @@
+---
+/**
+ * The comparison table. A real table on wide screens. On narrow ones each row
+ * becomes a card, with the tool's name printed above its answer, so nothing scrolls sideways.
+ * The roles are spelled out because restacking a table with CSS makes some
+ * screen readers forget it is one.
+ */
+import { COMPARE_ROWS, COMPARE_SOURCES, type Tool } from '../../data/compare.ts';
+
+interface Props {
+  /** The tools to show, left to right. */
+  columns: readonly Tool[];
+  /** Six columns need to stack sooner than two. */
+  wide?: boolean;
+  caption: string;
+}
+
+const { columns, wide = false, caption } = Astro.props;
+---
+
+<div class:list={['cmp', wide ? 'cmp--wide' : 'cmp--pair']}>
+  <table role="table">
+    <caption class="visually-hidden">{caption}</caption>
+    <thead role="rowgroup">
+      <tr role="row">
+        <th scope="col" role="columnheader"><span class="visually-hidden">What we compared</span></th>
+        {
+          columns.map((tool) => (
+            <th scope="col" role="columnheader" class:list={[{ ours: tool.id === 'us' }]}>
+              {tool.name}
+              <span class="kind">{tool.kind}</span>
+            </th>
+          ))
+        }
+      </tr>
+    </thead>
+    <tbody role="rowgroup">
+      {
+        COMPARE_ROWS.map((row) => (
+          <tr role="row">
+            <th scope="row" role="rowheader">{row.label}</th>
+            {columns.map((tool) => {
+              const cell = row.cells[tool.id];
+              return (
+                <td role="cell" data-label={tool.name} class:list={[{ ours: tool.id === 'us' }]}>
+                  <span class="cell-text">{cell.text}</span>
+                  <span class="cell-src">
+                    {cell.sources.map((key, index) =>
+                      tool.id === 'us' ? (
+                        <a href={key}>
+                          details<span class="visually-hidden"> about {row.label.toLowerCase()} on this site</span>
+                        </a>
+                      ) : (
+                        <a href={COMPARE_SOURCES[key].url}>
+                          source{cell.sources.length > 1 ? ` ${index + 1}` : ''}
+                          <span class="visually-hidden">: {COMPARE_SOURCES[key].label}</span>
+                        </a>
+                      ),
+                    )}
+                  </span>
+                </td>
+              );
+            })}
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</div>
+
+<style>
+  table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+    background: var(--card);
+    border: var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--cut);
+    overflow: hidden;
+    font-size: var(--step--1);
+    line-height: 1.5;
+  }
+
+  th,
+  td {
+    text-align: left;
+    vertical-align: top;
+    padding: 0.8rem 0.85rem;
+    border-bottom: 1.5px solid var(--line);
+    overflow-wrap: break-word;
+  }
+
+  td + td,
+  thead th + th {
+    border-left: 1.5px solid var(--line);
+  }
+
+  tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+
+  thead th {
+    background: var(--paper-2);
+    font: 600 var(--step-0) / 1.2 var(--font-display);
+    border-bottom: var(--border);
+  }
+
+  .kind {
+    display: block;
+    margin-top: 0.3rem;
+    font: 400 var(--step--1) / 1.35 var(--font-body);
+    color: var(--ink-soft);
+  }
+
+  tbody th {
+    background: var(--paper-2);
+    font: 600 var(--step--1) / 1.3 var(--font-display);
+  }
+
+  .cmp--wide thead th:first-child,
+  .cmp--wide tbody th {
+    width: 11%;
+  }
+
+  .cmp--pair thead th:first-child,
+  .cmp--pair tbody th {
+    width: 24%;
+  }
+
+  .ours {
+    background: var(--mustard-soft);
+  }
+
+  thead .ours {
+    background: var(--mustard);
+  }
+
+  .cell-text {
+    display: block;
+  }
+
+  .cell-src {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.1rem 0.7rem;
+    margin-top: 0.4rem;
+    font-size: 0.8rem;
+  }
+
+  .cell-src a {
+    color: var(--ink-soft);
+    text-decoration-thickness: 1px;
+  }
+
+  .cell-src a:hover {
+    color: var(--ink);
+  }
+
+  /* ---------- stacked layout: two columns stack on phones, six stack on anything narrower than a laptop ---------- */
+
+  @media (max-width: 640px) {
+    .cmp--pair table,
+    .cmp--pair thead,
+    .cmp--pair tbody,
+    .cmp--pair tr,
+    .cmp--pair th,
+    .cmp--pair td {
+      display: block;
+      width: auto;
+    }
+
+    .cmp--pair table {
+      border: 0;
+      box-shadow: none;
+      background: none;
+      overflow: visible;
+    }
+
+    .cmp--pair thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .cmp--pair tbody tr {
+      background: var(--card);
+      border: var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--cut);
+      overflow: hidden;
+    }
+
+    .cmp--pair tbody tr + tr {
+      margin-top: var(--space-3);
+    }
+
+    .cmp--pair tbody th {
+      width: auto;
+      font-size: var(--step-0);
+      border-bottom: var(--border);
+    }
+
+    .cmp--pair td + td {
+      border-left: 0;
+    }
+
+    .cmp--pair tbody tr > td {
+      border-bottom: 1.5px solid var(--line);
+    }
+
+    .cmp--pair tbody tr > td:last-child {
+      border-bottom: 0;
+    }
+
+    .cmp--pair td::before {
+      content: attr(data-label);
+      display: block;
+      font: 600 0.78rem / 1.2 var(--font-display);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--brick-deep);
+      margin-bottom: 0.25rem;
+    }
+  }
+
+  @media (max-width: 1080px) {
+    .cmp--wide table,
+    .cmp--wide thead,
+    .cmp--wide tbody,
+    .cmp--wide tr,
+    .cmp--wide th,
+    .cmp--wide td {
+      display: block;
+      width: auto;
+    }
+
+    .cmp--wide table {
+      border: 0;
+      box-shadow: none;
+      background: none;
+      overflow: visible;
+    }
+
+    .cmp--wide thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .cmp--wide tbody tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      background: var(--card);
+      border: var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--cut);
+      overflow: hidden;
+    }
+
+    .cmp--wide tbody tr + tr {
+      margin-top: var(--space-4);
+    }
+
+    .cmp--wide tbody th {
+      width: auto;
+      grid-column: 1 / -1;
+      font-size: var(--step-1);
+      border-bottom: var(--border);
+    }
+
+    .cmp--wide td + td {
+      border-left: 0;
+    }
+
+    .cmp--wide tbody tr > td {
+      border-bottom: 1.5px solid var(--line);
+    }
+
+    .cmp--wide tbody tr > td:nth-child(odd) {
+      border-left: 1.5px solid var(--line);
+    }
+
+    .cmp--wide tbody tr > td:nth-last-child(-n + 2) {
+      border-bottom: 0;
+    }
+
+    .cmp--wide td::before {
+      content: attr(data-label);
+      display: block;
+      font: 600 0.78rem / 1.2 var(--font-display);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--brick-deep);
+      margin-bottom: 0.25rem;
+    }
+  }
+
+  @media (max-width: 560px) {
+    .cmp--wide tbody tr {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .cmp--wide tbody tr > td:nth-child(odd) {
+      border-left: 0;
+    }
+
+    .cmp--wide tbody tr > td:nth-last-child(-n + 2) {
+      border-bottom: 1.5px solid var(--line);
+    }
+
+    .cmp--wide tbody tr > td:last-child {
+      border-bottom: 0;
+    }
+  }
+</style>

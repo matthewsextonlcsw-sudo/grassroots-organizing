@@ -1,0 +1,196 @@
+---
+import PageHead from '../../components/PageHead.astro';
+import Base from '../../layouts/Base.astro';
+import { DEFAULT_WPM, maxWords } from '../../lib/speech.ts';
+import { SITE, absoluteUrl } from '../../lib/site.ts';
+import '../../styles/tools.css';
+
+const crumbs = [
+  { name: 'Free tools', path: '/tools/' },
+  { name: 'Public comment timer', path: '/tools/speech-timer/' },
+];
+
+const limits = [
+  { seconds: 60, label: '1 min' },
+  { seconds: 120, label: '2 min' },
+  { seconds: 180, label: '3 min' },
+  { seconds: 300, label: '5 min' },
+];
+
+const rows = [1, 2, 3, 5].map((minutes) => ({ minutes, words: maxWords(minutes * 60) }));
+
+const schema = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebApplication',
+    name: 'Public comment timer',
+    url: absoluteUrl('/tools/speech-timer/'),
+    description:
+      'A free timer and script checker for public comment. See if your comment fits the time limit and practice against a countdown. Runs in your browser.',
+    applicationCategory: 'UtilitiesApplication',
+    operatingSystem: 'Any',
+    browserRequirements: 'Requires JavaScript',
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+    publisher: { '@type': 'Organization', name: SITE.publisher, url: SITE.publisherUrl },
+  },
+];
+---
+
+<Base
+  title="Public comment timer (3-minute speech)"
+  description="Free timer for public comment. Paste your comment, see if it fits a 1, 2, 3 or 5 minute limit, and practice with a countdown. Nothing leaves your browser."
+  path="/tools/speech-timer/"
+  schema={schema}
+  crumbs={crumbs}
+>
+  <PageHead
+    kicker="Free tool · no sign-up"
+    title="Public comment timer"
+    lede="Write your comment in three parts, see if it fits the limit, then practice against a real countdown. Nothing you type leaves your browser."
+    crumbs={crumbs}
+  />
+
+  <section class="section--tight no-print">
+    <div class="wrap tool">
+      <div class="card stack">
+        <h2>1. Write it in three parts</h2>
+
+        <div class="field">
+          <label for="part-1">Who you are and where you live</label>
+          <textarea id="part-1" rows="3" placeholder="My name is … and I've lived on … for … years."></textarea>
+        </div>
+        <div class="field">
+          <label for="part-2">What you saw or lived through</label>
+          <textarea id="part-2" rows="6" placeholder="One real thing, in your own words."></textarea>
+        </div>
+        <div class="field">
+          <label for="part-3">Your ask, with a date</label>
+          <textarea id="part-3" rows="3" placeholder="Please vote yes on … at the … meeting."></textarea>
+        </div>
+
+        <div class="fit" id="fit" role="status" aria-live="polite" data-state="empty">Start typing to see if it fits.</div>
+
+        <div class="check-row">
+          <label><input type="checkbox" id="keep" /> Keep my draft on this device</label>
+          <button type="button" class="btn btn--paper btn--small" id="clear">Clear</button>
+          <button type="button" class="btn btn--paper btn--small" id="print">Print my comment</button>
+        </div>
+      </div>
+
+      <div class="card timer" id="timer" data-phase="ready">
+        <h2>2. Practice against the clock</h2>
+
+        <fieldset class="limits">
+          <legend>Time limit</legend>
+          {
+            limits.map((limit) => (
+              <label class="pill">
+                <input type="radio" name="limit" value={limit.seconds} checked={limit.seconds === 180} />
+                <span>{limit.label}</span>
+              </label>
+            ))
+          }
+          <label class="other">
+            Other
+            <input type="number" id="custom-min" min="0.5" max="20" step="0.5" inputmode="decimal" aria-label="Other time limit, in minutes" />
+            min
+          </label>
+        </fieldset>
+
+        <div class="pace">
+          <label for="pace">Speaking pace: <output id="pace-out" for="pace">{DEFAULT_WPM}</output> words a minute</label>
+          <input type="range" id="pace" min="100" max="170" step="5" value={DEFAULT_WPM} />
+        </div>
+
+        <div class="clock" id="clock" aria-hidden="true">3:00</div>
+        <progress id="progress" max="180" value="180" aria-label="Time left"></progress>
+        <p class="phase-msg" id="phase-msg" role="status" aria-live="polite">Press Start when you are ready.</p>
+
+        <div class="btn-row">
+          <button type="button" class="btn" id="start">Start</button>
+          <button type="button" class="btn btn--paper" id="reset">Reset</button>
+        </div>
+        <p class="small muted kbd-tip">Tip: the space bar starts and pauses. R resets.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section--tight no-print">
+    <div class="wrap">
+      <div class="card card--mustard stack">
+        <h2>Your comment, big enough to read at the mic</h2>
+        <div class="prompter-text" id="prompter-text" data-empty="true">Your words will show up here as you type.</div>
+      </div>
+    </div>
+  </section>
+
+  <div class="wrap print-only">
+    <h2>My public comment</h2>
+    <div class="print-comment" id="print-comment"></div>
+  </div>
+
+  <section class="section no-print">
+    <div class="wrap stack-l">
+      <div class="stack">
+        <span class="kicker">The short answer</span>
+        <h2>How many words fit in a three-minute comment?</h2>
+        <p class="answer">
+          About {maxWords(180)} words. That's at an easy pace of {DEFAULT_WPM} words a minute, which leaves room to breathe
+          and look up. If you talk fast, slow down. A rushed comment is hard to follow and easy to forget.
+        </p>
+      </div>
+
+      <div class="grid cols-2">
+        <div class="stack">
+          <h3>Words by time limit</h3>
+          <table class="words-table">
+            <thead>
+              <tr><th scope="col">Time limit</th><th scope="col">About how many words</th></tr>
+            </thead>
+            <tbody>
+              {
+                rows.map((row) => (
+                  <tr>
+                    <td>
+                      {row.minutes} {row.minutes === 1 ? 'minute' : 'minutes'}
+                    </td>
+                    <td>{row.words}</td>
+                  </tr>
+                ))
+              }
+            </tbody>
+          </table>
+          <p class="small muted">
+            Limits differ from town to town. Many boards give three minutes, some give two, and a crowded meeting can
+            cut it shorter. Check your clerk's page before you go.
+          </p>
+        </div>
+
+        <div class="card stack">
+          <h3>Why three parts?</h3>
+          <ol>
+            <li><strong>Who you are.</strong> Your name and your block. It tells them you're a neighbor, not a stranger.</li>
+            <li><strong>What you saw.</strong> One real thing that happened. Stories stick. Statistics slide off.</li>
+            <li><strong>Your ask.</strong> One clear action and a date. End on it, so it's the last thing they hear.</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="card card--teal stack">
+        <h2>Want this for your whole group?</h2>
+        <p class="measure">
+          The full app sets the timer to each board's own limit, keeps count of every testimony your group gives, and
+          tracks what happens after the vote.
+        </p>
+        <div class="btn-row">
+          <a class="btn" href="/pilot/">Book a pilot demo</a>
+          <a class="btn btn--paper" href="/features/#speak-up">See how it works</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</Base>
+
+<script>
+  import '../../components/tools/speech-timer.ts';
+</script>

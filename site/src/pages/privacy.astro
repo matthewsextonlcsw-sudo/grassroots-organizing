@@ -1,0 +1,71 @@
+---
+import CopyEmail from '../components/CopyEmail.astro';
+import DraftNote from '../components/DraftNote.astro';
+import PageHead from '../components/PageHead.astro';
+import Base from '../layouts/Base.astro';
+import { SITE } from '../lib/site.ts';
+
+const crumbs = [{ name: 'Site privacy', path: '/privacy/' }];
+---
+
+<Base
+  title="Site privacy"
+  description="This website uses no cookies, no ad pixels and no social trackers. The free tools run in your browser and send nothing anywhere."
+  path="/privacy/"
+  crumbs={crumbs}
+>
+  <PageHead
+    kicker="Site privacy"
+    title="What this website knows about you"
+    lede="Short version: almost nothing, and we'd like to keep it that way."
+    crumbs={crumbs}
+  />
+
+  <section class="section">
+    <div class="wrap--narrow stack-l">
+      <div class="stack">
+        <h2>What we don't do</h2>
+        <ul class="checks">
+          <li>No cookies</li>
+          <li>No ad pixels</li>
+          <li>No social media trackers</li>
+          <li>No selling or sharing of visitor data</li>
+          <li>No fonts or scripts loaded from other companies</li>
+        </ul>
+      </div>
+
+      <div class="stack">
+        <h2>The free tools</h2>
+        <p>
+          The public comment timer and the Action Sheet run entirely in your browser. What you type is not sent to us
+          or to anyone else. If you tick "keep my draft on this device," the draft is saved only in your own browser,
+          and the Clear button removes it.
+        </p>
+      </div>
+
+      <div class="stack">
+        <h2>Counting visits</h2>
+        <p>We count page views in a way that uses no cookies and builds no profile of you.</p>
+        <DraftNote>
+          Matthew: the counting tool gets picked when the site is deployed. This paragraph must be rewritten to name it
+          before launch. Right now nothing is being counted at all.
+        </DraftNote>
+      </div>
+
+      <div class="stack">
+        <h2>If you email us</h2>
+        <p>
+          The buttons on this site open your own mail app. We see what you send and use it only to reply to you. Please
+          don't send private details about your group's members.
+        </p>
+        <CopyEmail lead="You can reach us at" />
+      </div>
+
+      <div class="stack">
+        <h2>Who runs this site</h2>
+        <p>{SITE.name} is published by <a href={SITE.publisherUrl}>{SITE.publisher}</a>.</p>
+        <p class="small muted">Last updated December 5, 2026.</p>
+      </div>
+    </div>
+  </section>
+</Base>
